@@ -1,5 +1,5 @@
-#include "usb_capture.h"
-#include "capture_protocol.h"
+#include "usb_serial.h"
+#include "usb_protocol.h"
 #include "board.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -7,6 +7,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -48,7 +49,7 @@ typedef struct {
 
 static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
 static log_entry_t s_logs[LOG_HISTORY_DEPTH];
-static unsigned s_log_write, s_log_count;
+static uint32_t s_log_total, s_plain_log_next, s_session_log_next;
 
 static int capture_log_vprintf(const char *format, va_list args)
 {
@@ -61,19 +62,18 @@ static int capture_log_vprintf(const char *format, va_list args)
         memcpy(entry.text + entry.length - 4, "...\n", 4);
     }
     portENTER_CRITICAL(&s_log_lock);
-    s_logs[s_log_write] = entry;
-    s_log_write = (s_log_write + 1) % LOG_HISTORY_DEPTH;
-    if (s_log_count < LOG_HISTORY_DEPTH) s_log_count++;
+    s_logs[s_log_total % LOG_HISTORY_DEPTH] = entry;
+    s_log_total++;
     portEXIT_CRITICAL(&s_log_lock);
     return length;
 }
 
-void usb_capture_install_log_sink(void)
+void usb_serial_install_log_sink(void)
 {
     esp_log_set_vprintf(capture_log_vprintf);
 }
 
-void usb_capture_account_spi(uint8_t bus_id, uint32_t clock_bits)
+void usb_serial_account_spi(uint8_t bus_id, uint32_t clock_bits)
 {
     if (bus_id < 2) atomic_fetch_add_explicit(&s_spi_bits[bus_id], clock_bits, memory_order_relaxed);
 }
@@ -87,7 +87,7 @@ static void account_can_frame(uint8_t bus, const can_frame_t *frame)
     s_can_bits[bus] += (header + bytes * 8) * 6 / 5 + 13;
 }
 
-void usb_capture_account_overflows(uint8_t bus_id, uint32_t count)
+void usb_serial_account_overflows(uint8_t bus_id, uint32_t count)
 {
     if (bus_id > 1 || count == 0) return;
     portENTER_CRITICAL(&s_lock);
@@ -95,7 +95,7 @@ void usb_capture_account_overflows(uint8_t bus_id, uint32_t count)
     portEXIT_CRITICAL(&s_lock);
 }
 
-void usb_capture_submit(const can_tagged_frame_t *frame)
+void usb_serial_submit(const can_tagged_frame_t *frame)
 {
     if (!s_queue || frame->bus_id > 1) return;
     const uint32_t generation = atomic_load_explicit(&s_capture_generation, memory_order_relaxed);
@@ -159,17 +159,52 @@ static void common_header(uint8_t *raw, uint8_t type, uint8_t bus,
     dk_put(raw + 12, timestamp_us, 8);
 }
 
+static bool pop_log_entry(uint32_t *cursor, log_entry_t *entry)
+{
+    portENTER_CRITICAL(&s_log_lock);
+    const uint32_t available = s_log_total - *cursor;
+    if (!available) {
+        portEXIT_CRITICAL(&s_log_lock);
+        return false;
+    }
+    if (available > LOG_HISTORY_DEPTH) {
+        *cursor = s_log_total - LOG_HISTORY_DEPTH;
+    }
+    *entry = s_logs[*cursor % LOG_HISTORY_DEPTH];
+    (*cursor)++;
+    portEXIT_CRITICAL(&s_log_lock);
+    return true;
+}
+
+static void write_plain_text(const char *text, size_t length)
+{
+    char out[2 * DK_LOG_MAX_TEXT];
+    size_t out_len = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r')) {
+            out[out_len++] = '\r';
+        }
+        out[out_len++] = text[i];
+    }
+    if (out_len) {
+        // Non-blocking so idle logs never stall capture_task or count as USB
+        // write aborts when no serial terminal is reading.
+        usb_serial_jtag_write_bytes(out, out_len, 0);
+    }
+}
+
+static void write_plain_logs(void)
+{
+    log_entry_t entry;
+    while (pop_log_entry(&s_plain_log_next, &entry)) {
+        write_plain_text(entry.text, entry.length);
+    }
+}
+
 static void write_log_record(void)
 {
     log_entry_t entry;
-    portENTER_CRITICAL(&s_log_lock);
-    if (!s_log_count) {
-        portEXIT_CRITICAL(&s_log_lock);
-        return;
-    }
-    entry = s_logs[(s_log_write + LOG_HISTORY_DEPTH - s_log_count) % LOG_HISTORY_DEPTH];
-    s_log_count--;
-    portEXIT_CRITICAL(&s_log_lock);
+    if (!pop_log_entry(&s_session_log_next, &entry)) return;
 
     uint8_t raw[DK_MAX_RAW];
     common_header(raw, DK_LOG, 0, 0, entry.timestamp_us);
@@ -184,19 +219,26 @@ static void set_capture_generation(uint32_t generation)
     portEXIT_CRITICAL(&s_lock);
 }
 
-static void stop_capture_session(void)
+static void stop_capture_session(bool resume_plain_text)
 {
+    const bool was_active = s_session_id != 0;
     set_capture_generation(0);
     s_session_id = 0;
     s_output_size = 0;
     xQueueReset(s_queue);
+    if (was_active && resume_plain_text) {
+        portENTER_CRITICAL(&s_log_lock);
+        s_plain_log_next = s_log_total;
+        portEXIT_CRITICAL(&s_log_lock);
+        usb_serial_jtag_write_bytes("\r\n", 2, 0);
+    }
 }
 
 static void handle_session_request(uint64_t id, uint8_t opcode, int64_t now)
 {
     if (opcode == DK_SESSION_START) {
         const bool new_session = id != s_session_id;
-        if (new_session) stop_capture_session();
+        if (new_session) stop_capture_session(false);
         uint8_t raw[DK_MAX_RAW];
         common_header(raw, DK_SESSION, 0, 0, id);
         raw[20] = DK_SESSION_READY;
@@ -212,7 +254,7 @@ static void handle_session_request(uint64_t id, uint8_t opcode, int64_t now)
         }
     } else if (id == s_session_id && now < s_session_deadline) {
         if (opcode == DK_SESSION_KEEPALIVE) s_session_deadline = now + 3000000;
-        if (opcode == DK_SESSION_STOP) stop_capture_session();
+        if (opcode == DK_SESSION_STOP) stop_capture_session(true);
     }
 }
 
@@ -298,7 +340,7 @@ static void capture_task(void *arg)
     capture_item_t item;
     while (true) {
         const int64_t loop_time = esp_timer_get_time();
-        if (s_session_id && loop_time >= s_session_deadline) stop_capture_session();
+        if (s_session_id && loop_time >= s_session_deadline) stop_capture_session(true);
         if (loop_time >= next_control_poll) {
             read_usb_requests();
             next_control_poll = loop_time + 1000;
@@ -319,6 +361,8 @@ static void capture_task(void *arg)
         if (s_session_id && now >= next_log) {
             write_log_record();
             next_log = now + 4000;
+        } else if (!s_session_id) {
+            write_plain_logs();
         }
         if (s_session_id && now >= next_status) {
             write_utilization(now);
@@ -341,12 +385,15 @@ static void capture_task(void *arg)
     }
 }
 
-esp_err_t usb_capture_init(void)
+esp_err_t usb_serial_init(void)
 {
     usb_serial_jtag_driver_config_t config = {
         .tx_buffer_size = 8192,
         .rx_buffer_size = 256,
     };
+    // Hand USB Serial/JTAG over from ROM/early-boot output before installing
+    // the interrupt-driven driver so raw ROM writes never interleave with frames.
+    esp_rom_install_channel_putc(2, NULL);
     esp_err_t err = usb_serial_jtag_driver_install(&config);
     if (err != ESP_OK) return err;
     s_queue = xQueueCreate(CAPTURE_QUEUE_DEPTH, sizeof(capture_item_t));

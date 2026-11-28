@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "capture_protocol.h"
+#include "usb_protocol.h"
 
 static inline uint16_t reference_crc(const uint8_t *p, size_t n)
 {
