@@ -1,6 +1,7 @@
 #include "usb_serial.h"
 #include "usb_protocol.h"
 #include "board.h"
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
 
@@ -16,6 +17,8 @@
 
 // Bound capture memory so it can coexist with NimBLE on internal RAM.
 #define CAPTURE_QUEUE_DEPTH 256
+
+static const char *TAG = "usb";
 
 typedef struct {
     can_tagged_frame_t frame;
@@ -250,11 +253,15 @@ static void handle_session_request(uint64_t id, uint8_t opcode, int64_t now)
             if (new_session) {
                 if (++s_next_generation == 0) ++s_next_generation;
                 set_capture_generation(s_next_generation);
+                ESP_LOGI(TAG, "Capture session started (id=0x%016" PRIx64 ")", id);
             }
         }
     } else if (id == s_session_id && now < s_session_deadline) {
         if (opcode == DK_SESSION_KEEPALIVE) s_session_deadline = now + 3000000;
-        if (opcode == DK_SESSION_STOP) stop_capture_session(true);
+        if (opcode == DK_SESSION_STOP) {
+            stop_capture_session(true);
+            ESP_LOGI(TAG, "Capture session stopped; returning to plain serial");
+        }
     }
 }
 
@@ -340,7 +347,10 @@ static void capture_task(void *arg)
     capture_item_t item;
     while (true) {
         const int64_t loop_time = esp_timer_get_time();
-        if (s_session_id && loop_time >= s_session_deadline) stop_capture_session(true);
+        if (s_session_id && loop_time >= s_session_deadline) {
+            stop_capture_session(true);
+            ESP_LOGW(TAG, "Capture session timed out; returning to plain serial");
+        }
         if (loop_time >= next_control_poll) {
             read_usb_requests();
             next_control_poll = loop_time + 1000;
@@ -408,5 +418,6 @@ esp_err_t usb_serial_init(void)
         usb_serial_jtag_driver_uninstall();
         return ESP_ERR_NO_MEM;
     }
+    ESP_LOGI(TAG, "USB serial initialized (queue depth=%d)", CAPTURE_QUEUE_DEPTH);
     return ESP_OK;
 }
