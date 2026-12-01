@@ -87,9 +87,14 @@ typedef enum {
     // Config only, not persisted. value is ignored.
     VC_CMD_AC_SWING_TOGGLE = 0x4E,
 
+    // --- BLE connection role (handled in the BLE layer, per connection) ---
+    // 1 = read-only: gets its stream, never drives the vehicle.
+    // 0 = read/write and claims control. Resets on reconnect.
+    VC_CMD_BLE_READ_ONLY = 0x4F,
+
     // --- Turn signal off in Park (DAS_bodyControls 0x3E9) ---
     // Config only, persisted in NVS. 1=enable, 0=disable.
-    // Not 0x4F: that is the BLE read-only role (upstream PR #87).
+    // Not 0x4F: that is the BLE read-only role above.
     VC_CMD_SIGNAL_OFF_ENABLE = 0x53,
 
     // --- Door unlatch (VCSEC_requests 0x1F9) ---
