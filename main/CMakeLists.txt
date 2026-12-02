@@ -19,6 +19,11 @@ if(CONFIG_DASHKIT_BTHOME)
     list(APPEND BTHOME_SRCS "bthome/bthome.c")
 endif()
 
+set(USB_SRCS "")
+if(CONFIG_DASHKIT_USB_STREAM)
+    list(APPEND USB_SRCS "usb/usb_serial.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -42,12 +47,14 @@ idf_component_register(
         "ble/ble_server.c"
         "ble/ble_ota.c"
         "ble/ble_appchan.c"
+        ${USB_SRCS}
         ${TESLA_SRCS}
         ${BTHOME_SRCS}
     INCLUDE_DIRS
         "."
         "can"
         "can/dbc"
+        "usb"
         "controls"
         "automation"
         "ble"
