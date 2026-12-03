@@ -127,7 +127,7 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
-| `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames |
+| `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
 Run `idf.py fullclean && idf.py build` after changing options.
 

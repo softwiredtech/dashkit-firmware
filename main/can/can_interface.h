@@ -6,6 +6,12 @@
 
 #define CAN_MAX_DATA_LEN  64  // CAN FD supports up to 64 bytes
 
+#ifdef CONFIG_DASHKIT_LISTEN_ONLY
+#define CAN_LISTEN_ONLY  1
+#else
+#define CAN_LISTEN_ONLY  0
+#endif
+
 typedef struct {
     uint32_t id;           // Arbitration ID (11-bit standard or 29-bit extended)
     uint8_t  data[CAN_MAX_DATA_LEN];
