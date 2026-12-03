@@ -48,4 +48,14 @@ menu "DashKit"
             framed capture stream on session start. The CAN controller mode and
             native transmit paths are unchanged.
 
+    config DASHKIT_LISTEN_ONLY
+        bool "Listen-only build (never transmit on the CAN buses)"
+        default n
+        help
+            The CAN controllers run in listen-only mode, so the device cannot
+            put anything on a bus: no frames, no ACKs, no error frames. Every
+            send is refused in the driver. Vehicle controls and automations
+            are disabled: commands from the app are accepted and dropped
+            (pairing mode and reboot still work), and settings are not saved.
+
 endmenu

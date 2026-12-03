@@ -378,6 +378,10 @@ esp_err_t vehicle_control_init(void)
     }
     xTaskCreatePinnedToCore(vehicle_control_task, "veh_ctrl", 4096, NULL, 5, NULL, 0);
     xTaskCreatePinnedToCore(inject_task, "vc_inject", 4096, NULL, 5, NULL, 0);
+    if (CAN_LISTEN_ONLY) {
+        ESP_LOGW(TAG, "listen-only build: vehicle controls disabled");
+        return ESP_OK;
+    }
     ESP_LOGI(TAG, "vehicle control initialized (%u commands)", (unsigned)VC_COMMAND_COUNT);
     return ESP_OK;
 }
@@ -386,6 +390,10 @@ esp_err_t vehicle_control_submit(uint8_t opcode, uint16_t value)
 {
     if (!s_queue) {
         return ESP_ERR_INVALID_STATE;
+    }
+    // Listen-only: only device management gets through; the rest is accepted and dropped.
+    if (CAN_LISTEN_ONLY && opcode != VC_CMD_ENTER_PAIRING && opcode != VC_CMD_REBOOT) {
+        return ESP_OK;
     }
     if (opcode != VC_CMD_ENTER_PAIRING &&
         opcode != VC_CMD_REAR_FAN_TOGGLE &&
