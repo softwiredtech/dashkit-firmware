@@ -19,7 +19,8 @@ esp_err_t ble_server_notify(const uint8_t *data, size_t len);
 bool ble_server_is_connected(void);
 
 // Largest notification payload the active connection carries in one piece
-// (ATT_MTU - 3); 0 when there is no active connection.
+// (ATT_MTU - 3); 0 when there is no active connection or the MTU has not
+// been exchanged yet.
 size_t ble_server_notify_max(void);
 
 // Get the current BLE connection handle (BLE_HS_CONN_HANDLE_NONE if not connected)

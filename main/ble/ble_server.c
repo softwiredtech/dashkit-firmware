@@ -948,7 +948,8 @@ size_t ble_server_notify_max(void)
         return 0;
     }
     uint16_t mtu = ble_att_mtu(conn);  // 0 if the link is gone
-    return mtu > 3 ? mtu - 3 : 0;
+    // Hold CAN back until the phone has exchanged the MTU.
+    return mtu > BLE_ATT_MTU_DFLT ? mtu - 3 : 0;
 }
 
 // The active connection: OTA status notifications target it.
