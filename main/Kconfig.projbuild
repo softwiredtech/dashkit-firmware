@@ -38,4 +38,24 @@ menu "DashKit"
             AA:BB:CC:DD:EE:FF seen"). BTHome advertisements are unauthenticated,
             so events from any other device are ignored. Empty: no button
             triggers anything; nearby devices are only logged.
+    config DASHKIT_USB_STREAM
+        bool "Read-only CAN streaming over native USB"
+        default y
+        depends on !ESP_CONSOLE_USB_SERIAL_JTAG && ESP_CONSOLE_SECONDARY_NONE && FREERTOS_GENERATE_RUN_TIME_STATS
+        help
+            Stream received CAN frames over USB alongside the native DashKit
+            features. USB emits plain-text logs when idle and upgrades to the
+            framed capture stream on session start. The CAN controller mode and
+            native transmit paths are unchanged.
+
+    config DASHKIT_LISTEN_ONLY
+        bool "Listen-only build (never transmit on the CAN buses)"
+        default n
+        help
+            The CAN controllers run in listen-only mode, so the device cannot
+            put anything on a bus: no frames, no ACKs, no error frames. Every
+            send is refused in the driver. Vehicle controls and automations
+            are disabled: commands from the app are accepted and dropped
+            (pairing mode and reboot still work), and settings are not saved.
+
 endmenu

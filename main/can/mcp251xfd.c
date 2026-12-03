@@ -1,4 +1,8 @@
+#include "mcp251xfd_rx_clock.h"
 #include "mcp251xfd.h"
+#ifdef CONFIG_DASHKIT_USB_STREAM
+#include "usb_serial.h"
+#endif
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -115,6 +119,8 @@ typedef struct {
     mcpfd_stats_t       stats_reported;    // snapshot at the last report
     volatile uint32_t   step_max_us;       // longest single service step
     volatile uint32_t   busy_gap_max_us;   // longest gap between steps while frames were waiting
+    mcp251xfd_rx_clock_t rx_clock;
+    int64_t rx_clock_sample_due;
 } mcp251xfd_ctx_t;
 
 // ---------------------------------------------------------------------------
@@ -179,7 +185,7 @@ static esp_err_t read_reg32(mcp251xfd_ctx_t *ctx, uint16_t addr, uint32_t *val)
     uint8_t d[4];
     esp_err_t err = spi_read_reg(ctx, addr, d, 4);
     if (err == ESP_OK) {
-        *val = d[0] | (d[1] << 8) | (d[2] << 16) | (d[3] << 24);
+        *val = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
     }
     return err;
 }
@@ -206,7 +212,11 @@ static esp_err_t stream_xfer(void *io, const uint8_t *tx, uint8_t *rx, size_t le
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
-    return spi_device_polling_transmit(ctx->spi_dev, &t);
+    esp_err_t err = spi_device_polling_transmit(ctx->spi_dev, &t);
+#ifdef CONFIG_DASHKIT_USB_STREAM
+    if (err == ESP_OK) usb_serial_account_spi(ctx->bus_id, t.length);
+#endif
+    return err;
 }
 
 static void stream_lock(void *arg)
@@ -226,7 +236,7 @@ static void stream_unlock(void *arg)
     xSemaphoreGive(ctx->spi_mutex);
 }
 
-static void stream_deliver(void *arg, const can_frame_t *frame)
+static void stream_deliver(void *arg, const can_frame_t *frame, uint32_t counter)
 {
     mcp251xfd_ctx_t *ctx = (mcp251xfd_ctx_t *)arg;
     if (!ctx->rx_cb) return;
@@ -234,6 +244,7 @@ static void stream_deliver(void *arg, const can_frame_t *frame)
     tagged.frame = *frame;
     tagged.bus_id = ctx->bus_id;
     tagged.timestamp_us = 0;
+    tagged.capture_timestamp_us = mcp251xfd_rx_clock_time(&ctx->rx_clock, counter);
     ctx->rx_cb(&tagged, ctx->rx_cb_ctx);
 }
 
@@ -273,6 +284,17 @@ static esp_err_t set_mode(mcp251xfd_ctx_t *ctx, uint8_t mode)
     }
     ESP_LOGE(TAG, "Failed to enter mode 0x%02x", mode);
     return ESP_ERR_TIMEOUT;
+}
+
+static void sample_rx_clock(mcp251xfd_ctx_t *ctx)
+{
+    const int64_t before = esp_timer_get_time();
+    if (before < ctx->rx_clock_sample_due) return;
+    ctx->rx_clock_sample_due = before + 1000000;
+    uint32_t counter;
+    if (read_reg32(ctx, MCP251XFD_TBC, &counter) == ESP_OK) {
+        mcp251xfd_rx_clock_sample(&ctx->rx_clock, counter, before, esp_timer_get_time());
+    }
 }
 
 static esp_err_t configure_bitrate(mcp251xfd_ctx_t *ctx)
@@ -377,6 +399,9 @@ static void overflow_report_cb(void *arg)
         ov += now.rx_overflow[i];
         ov_was += was->rx_overflow[i];
     }
+#ifdef CONFIG_DASHKIT_USB_STREAM
+    usb_serial_account_overflows(ctx->bus_id, ov - ov_was);
+#endif
     uint32_t secs = (uint32_t)(RX_OVERFLOW_REPORT_US / 1000000);
     uint32_t step_max = ctx->step_max_us, gap_max = ctx->busy_gap_max_us;
     ctx->step_max_us = 0;
@@ -437,6 +462,7 @@ static void rx_task(void *arg)
                 ctx->busy_gap_max_us = (uint32_t)(t0 - prev);
             }
             // One chunk from the next lane that holds frames.
+            sample_rx_clock(ctx);
             int n = mcpfd_stream_step(&ctx->stream, &hooks);
             int64_t t1 = esp_timer_get_time();
             if ((uint32_t)(t1 - t0) > ctx->step_max_us) {
@@ -480,6 +506,13 @@ static esp_err_t iface_init(can_interface_t *self)
     // Configure bit timing
     err = configure_bitrate(ctx);
     if (err != ESP_OK) return err;
+
+    err = write_reg32(ctx, MCP251XFD_TSCON,
+                      MCP251XFD_TBC_ENABLE | (ctx->osc_freq_hz / 1000000u - 1u));
+    if (err != ESP_OK) return err;
+    ctx->rx_clock = (mcp251xfd_rx_clock_t){0};
+    ctx->rx_clock_sample_due = 0;
+    sample_rx_clock(ctx);
 
     // Enable ISO CRC for CAN FD, use default protocol exception handling
     uint32_t con;
@@ -557,8 +590,8 @@ static esp_err_t loopback_self_test(mcp251xfd_ctx_t *ctx)
 
     // Read received frame
     read_reg32(ctx, REG_C1FIFOUA(1), &ua);
-    uint8_t rx[16];
-    spi_read_reg(ctx, RAM_BASE + ua, rx, 16);
+    uint8_t rx[MCPFD_RX_OBJ_SIZE];
+    spi_read_reg(ctx, RAM_BASE + ua, rx, sizeof(rx));
 
     uint32_t r0 = rx[0] | (rx[1] << 8) | (rx[2] << 16) | (rx[3] << 24);
     uint16_t sid = r0 & 0x7FF;
@@ -569,7 +602,7 @@ static esp_err_t loopback_self_test(mcp251xfd_ctx_t *ctx)
     fifocon |= FIFOCON_UINC;
     write_reg32(ctx, REG_C1FIFOCON(1), fifocon);
 
-    if (sid == 0x123 && dlc == 4 && rx[8] == 0xDE && rx[9] == 0xAD) {
+    if (sid == 0x123 && dlc == 4 && rx[12] == 0xDE && rx[13] == 0xAD) {
         ESP_LOGI(TAG, "Loopback self-test PASSED");
     } else {
         ESP_LOGE(TAG, "Internal loopback FAILED: unexpected data");
@@ -577,6 +610,10 @@ static esp_err_t loopback_self_test(mcp251xfd_ctx_t *ctx)
         return ESP_FAIL;
     }
 
+#ifdef CONFIG_DASHKIT_LISTEN_ONLY
+    // External loopback drives the test frame onto the bus.
+    return set_mode(ctx, OPMODE_CONFIG);
+#else
     // Now test external loopback (through the transceiver)
     set_mode(ctx, OPMODE_CONFIG);
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -607,7 +644,7 @@ static esp_err_t loopback_self_test(mcp251xfd_ctx_t *ctx)
     if (fifosta & FIFOSTA_TFNRFNIF) {
         // External loopback OK - consume the frame
         read_reg32(ctx, REG_C1FIFOUA(1), &ua);
-        spi_read_reg(ctx, RAM_BASE + ua, rx, 16);
+        spi_read_reg(ctx, RAM_BASE + ua, rx, sizeof(rx));
 
         read_reg32(ctx, REG_C1FIFOCON(1), &fifocon);
         fifocon |= FIFOCON_UINC;
@@ -619,6 +656,7 @@ static esp_err_t loopback_self_test(mcp251xfd_ctx_t *ctx)
     // Back to config
     set_mode(ctx, OPMODE_CONFIG);
     return ESP_OK;
+#endif
 }
 
 static esp_err_t iface_start(can_interface_t *self)
@@ -687,15 +725,24 @@ static esp_err_t iface_start(can_interface_t *self)
     write_reg32(ctx, REG_C1BDIAG0, 0);
     write_reg32(ctx, REG_C1BDIAG1, 0);
 
+#ifdef CONFIG_DASHKIT_LISTEN_ONLY
+    // The controller never drives the bus: no frames, no ACKs, no error frames.
+    esp_err_t err = set_mode(ctx, OPMODE_LISTEN_ONLY);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Bus %d: failed to enter listen-only mode", ctx->bus_id);
+        return err;
+    }
+    ESP_LOGW(TAG, "Bus %d: LISTEN ONLY build, transmit disabled", ctx->bus_id);
+#else
     // Normal CAN 2.0 mode: receives frames and is allowed to transmit
     // (ACKs incoming frames and sends queued TX frames). Required for the
     // BLE CAN TX characteristic to actually put frames on the bus.
-    // For passive monitoring only, change to OPMODE_LISTEN_ONLY.
     esp_err_t err = set_mode(ctx, OPMODE_NORMAL_2_0);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Bus %d: failed to enter normal mode", ctx->bus_id);
         return err;
     }
+#endif
 
     ctx->stream_ready = true;
     return ESP_OK;
@@ -718,6 +765,9 @@ static esp_err_t iface_stop(can_interface_t *self)
 
 static esp_err_t iface_send(can_interface_t *self, const can_frame_t *frame)
 {
+#ifdef CONFIG_DASHKIT_LISTEN_ONLY
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
     mcp251xfd_ctx_t *ctx = (mcp251xfd_ctx_t *)self->ctx;
 
     // Three SPI transfers under one lock. The lock is handed over fairly, so
@@ -796,7 +846,7 @@ can_interface_t *mcp251xfd_create(const mcp251xfd_config_t *config)
         .sclk_io_num = config->pin_sclk,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = 160, // chunked RX read: 2 cmd + 8 * 16 data, with margin
+        .max_transfer_sz = MCPFD_BLK_BUF_SIZE,
     };
 
     esp_err_t err = spi_bus_initialize(config->spi_host, &bus_cfg, SPI_DMA_CH_AUTO);

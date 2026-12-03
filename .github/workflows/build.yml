@@ -97,6 +97,9 @@ jobs:
       - name: Run CAN host tests (DBC engine, MCP251xFD core against a chip model, app CAN filter)
         run: bash tools/test/run_can_host_test.sh
 
+      - name: Run USB protocol host tests
+        run: bash tools/test/run_usb_protocol_test.sh
+
       - name: Run Tesla crypto known-answer tests
         run: bash tools/test/run_tesla_crypto_test.sh
 

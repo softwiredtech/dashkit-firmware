@@ -45,6 +45,11 @@ static void tick_cb(void *arg)
 
 esp_err_t automation_manager_init(void)
 {
+    if (CAN_LISTEN_ONLY) {
+        ESP_LOGW(TAG, "listen-only build: automations disabled");
+        return ESP_OK;
+    }
+
     if (g_automation_count > AM_MAX_AUTOMATIONS) {
         ESP_LOGE(TAG, "too many automations (%d > %d)",
                  g_automation_count, AM_MAX_AUTOMATIONS);
@@ -85,6 +90,7 @@ esp_err_t automation_manager_init(void)
 
 void automation_manager_on_frame(const can_tagged_frame_t *frame)
 {
+    if (CAN_LISTEN_ONLY) return;
     for (int a = 0; a < g_automation_count; a++) {
         automation_t *au = g_automations[a];
         if (au->on_frame) {
@@ -95,6 +101,7 @@ void automation_manager_on_frame(const can_tagged_frame_t *frame)
 
 void automation_manager_config(uint8_t opcode, uint16_t value)
 {
+    if (CAN_LISTEN_ONLY) return;
     for (int a = 0; a < g_automation_count; a++) {
         automation_t *au = g_automations[a];
         if (au->on_config) {
