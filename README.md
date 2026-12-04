@@ -138,6 +138,15 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build
 ```
 
+## Web installer
+
+`web-flasher/` is a static page (Chrome/Edge on desktop, Web Serial) that erases a DashKit over USB and installs the latest published firmware. It reads the same OTA manifest as DashPilot (the default `dashkit/` track), so a new release shows up without redeploying the page.
+
+- Host the folder as-is on any HTTPS origin.
+- The release bucket must allow cross-origin `GET`, otherwise browsers can't download the manifest and firmware.
+- `bootloader.bin` and `partition-table.bin` are committed copies from `build/`. Copy them again if the bootloader config or `partitions.csv` changes.
+- Local test: serve the folder on `localhost` and open `index.html?manifests=<dir>`, with the manifest at `<dir>/dashkit/manifest.json`.
+
 ## Project Layout
 
 | Path | Contents |
@@ -151,6 +160,7 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
 | `components/tesla-protocol/` | Tesla vehicle-command crypto, session, protobufs |
 | `dbc/` | Vehicle DBC and the `used_messages.txt` manifest |
 | `tools/` | DBC/proto codegen, host tests, OTA publishing |
+| `web-flasher/` | Browser installer: erases a DashKit over USB and flashes the latest published release |
 
 The DBC tables (`main/can/dbc/dbc_generated.{c,h}`) are generated from `dbc/used_messages.txt` and committed. If `tools/.venv` exists, `idf.py build` regenerates them automatically:
 

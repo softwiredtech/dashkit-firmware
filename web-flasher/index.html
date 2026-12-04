@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DashKit Installer</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;600&display=swap">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0a0a0c; --surface: #16161a; --border: #22222a; --border-strong: #2e2e38;
+    --text: #f4f4f5; --text-dim: #9ca0aa; --text-mute: #6b6e78;
+    --accent: #88e0a6; --accent-soft: rgba(136, 224, 166, .1); --accent-line: rgba(136, 224, 166, .24);
+    --accent-glow: rgba(136, 224, 166, .5);
+    --warn: #ffd60a; --warn-soft: rgba(255, 214, 10, .08); --err: #ff5a36;
+    --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 720px; margin: 0 auto; padding: 64px 24px 96px; }
+  .eyebrow { margin: 0 0 20px; font: 12px var(--mono); color: var(--accent); text-transform: uppercase; letter-spacing: .18em; }
+  h1 { margin: 0 0 16px; font-size: clamp(34px, 6vw, 48px); line-height: 1.05; font-weight: 600; letter-spacing: -0.04em; }
+  .brand { display: inline-flex; align-items: center; gap: .22em; white-space: nowrap; vertical-align: bottom; }
+  .brand svg { width: .92em; height: .92em; flex: none; }
+  .lead { margin: 0 0 40px; max-width: 520px; font-size: 18px; font-weight: 500; color: var(--text-dim); letter-spacing: -0.01em; }
+  .card { padding: 28px 30px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+  .version { margin: 0 0 20px; font: 12px var(--mono); color: var(--accent); text-transform: uppercase; letter-spacing: .12em; }
+  .how { margin: 0 0 24px; padding-left: 22px; color: var(--text-dim); }
+  .how li { padding-left: 4px; }
+  .how li + li { margin-top: 6px; }
+  .how li::marker { color: var(--text-mute); font-family: var(--mono); font-size: 14px; }
+  .note {
+    padding: 16px 20px; background: var(--warn-soft); border-left: 3px solid var(--warn);
+    border-radius: 0 12px 12px 0; color: var(--text-dim); font-size: 15px;
+  }
+  .note strong { color: var(--text); font-weight: 600; }
+  #unsupported { margin-bottom: 24px; }
+  button {
+    margin-top: 24px; padding: 14px 30px; border: 0; border-radius: 999px; background: var(--accent); color: var(--bg);
+    font: 600 16px var(--sans); cursor: pointer; transition: transform .15s, box-shadow .2s, opacity .2s;
+  }
+  button:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 10px 30px var(--accent-glow); }
+  button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  button:disabled { opacity: .35; cursor: default; }
+  #status { margin-top: 20px; font-weight: 500; }
+  #status:empty { display: none; }
+  #status.ok { color: var(--accent); }
+  #status.err { color: var(--err); }
+  #hint { margin: 6px 0 0; color: var(--text-dim); font-size: 15px; }
+  #hint:empty { display: none; }
+  progress { display: block; width: 100%; height: 6px; margin-top: 12px; border: 0; border-radius: 999px; overflow: hidden; appearance: none; background: var(--border); }
+  progress::-webkit-progress-bar { background: var(--border); }
+  progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+  progress::-moz-progress-bar { background: var(--accent); }
+  details { margin-top: 24px; color: var(--text-mute); }
+  summary { cursor: pointer; font: 12px var(--mono); text-transform: uppercase; letter-spacing: .12em; }
+  pre {
+    max-height: 260px; overflow: auto; margin: 12px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--surface);
+    border: 1px solid var(--border); color: var(--text-dim); font: 12px/1.5 var(--mono); white-space: pre-wrap;
+  }
+  [hidden] { display: none !important; }
+  @media (max-width: 560px) {
+    main { padding-top: 40px; }
+    .card { padding: 22px 20px; }
+    button { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">Firmware installer</p>
+  <h1>Reinstall your <span class="brand"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><circle cx="20" cy="20" r="16.5" stroke="currentColor" stroke-width="2.2"/><circle cx="25" cy="13.2" r="2.6" fill="var(--accent)"/></svg>DashKit</span></h1>
+  <p class="lead">Erases the device and installs the latest firmware over USB, straight from your browser.</p>
+
+  <p id="unsupported" class="note" hidden>
+    <strong>This browser can't talk to USB serial devices.</strong> Open this page in Chrome or Edge on a computer.
+  </p>
+
+  <section class="card">
+    <p id="version" class="version">Checking latest version…</p>
+    <ol class="how">
+      <li>Plug the DashKit into this computer with a USB data cable.</li>
+      <li>Click the button and pick the DashKit in the browser prompt.</li>
+      <li>Keep it plugged in until it restarts, about a minute.</li>
+    </ol>
+    <div class="note">
+      <strong>Everything stored on the DashKit is erased</strong>, including phone pairings and settings. Afterwards,
+      forget "DashKit" in your phone's Bluetooth settings and pair again in DashPilot.
+    </div>
+    <button id="install" disabled>Erase and install</button>
+    <div id="status" role="status"></div>
+    <progress id="progress" max="1" value="0" hidden></progress>
+    <p id="hint"></p>
+  </section>
+
+  <details>
+    <summary>Log</summary>
+    <pre id="log"></pre>
+  </details>
+</main>
+
+<script type="module">
+import { ESPLoader, Transport } from "https://cdn.jsdelivr.net/npm/esptool-js@0.7.1/bundle.js";
+import {
+  APP_OFFSET, BOOTLOADER_OFFSET, PARTITION_TABLE_OFFSET,
+  manifestUrl, fetchManifest, fetchBytes, sha256Hex, flash,
+} from "./flasher.js";
+
+const $ = (id) => document.getElementById(id);
+const isLocalhost = ["localhost", "127.0.0.1"].includes(location.hostname);
+const localBase = isLocalhost ? new URLSearchParams(location.search).get("manifests") : null;
+let manifest = null;
+let busy = false;
+
+function log(line) {
+  $("log").textContent += line.endsWith("\n") ? line : line + "\n";
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function setStatus(text, kind = "", hint = "") {
+  $("status").textContent = text;
+  $("status").className = kind;
+  $("hint").textContent = hint;
+}
+
+function setBusy(value) {
+  busy = value;
+  $("install").disabled = busy || !("serial" in navigator) || !manifest;
+}
+
+fetchManifest(manifestUrl(localBase)).then((m) => {
+  manifest = m;
+  $("version").textContent = `Latest firmware: ${m.version}`;
+  setBusy(busy);
+}).catch((err) => {
+  $("version").textContent = "Couldn't load the latest version";
+  log(err.message);
+});
+
+if (!("serial" in navigator)) $("unsupported").hidden = false;
+
+window.addEventListener("beforeunload", (e) => { if (busy) e.preventDefault(); });
+
+const STAGES = {
+  connect: "Connecting to DashKit…",
+  erase: "Erasing… this can take up to a minute.",
+  write: "Installing firmware…",
+  reset: "Restarting DashKit…",
+};
+
+$("install").addEventListener("click", async () => {
+  let port;
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a, usbProductId: 0x1001 }] });
+  } catch {
+    setStatus("No DashKit selected.", "err", "Plug the DashKit into this computer with a USB data cable and try again.");
+    return;
+  }
+
+  setBusy(true);
+  $("progress").hidden = true;
+  $("progress").value = 0;
+  let stage = "download";
+  try {
+    setStatus(`Downloading firmware ${manifest.version}…`);
+    const [bootloader, partitionTable, app] = await Promise.all([
+      fetchBytes("bootloader.bin"), fetchBytes("partition-table.bin"), fetchBytes(manifest.url),
+    ]);
+    const digest = await sha256Hex(app);
+    if (digest !== manifest.sha256) throw new Error(`Firmware checksum mismatch (got ${digest})`);
+    log(`Firmware ${manifest.version}: ${app.length} bytes, sha256 ${digest}`);
+
+    await flash({ ESPLoader, Transport }, port, [
+      { data: bootloader, address: BOOTLOADER_OFFSET },
+      { data: partitionTable, address: PARTITION_TABLE_OFFSET },
+      { data: app, address: APP_OFFSET },
+    ], {
+      onLog: log,
+      onStage: (s) => { stage = s; setStatus(STAGES[s]); $("progress").hidden = s !== "write"; },
+      onProgress: (fraction) => { $("progress").value = fraction; },
+    });
+
+    $("progress").hidden = true;
+    setStatus(`Firmware ${manifest.version} installed.`, "ok",
+      "Forget \"DashKit\" in your phone's Bluetooth settings, then pair again in DashPilot.");
+  } catch (err) {
+    log(`Error: ${err.message}`);
+    $("progress").hidden = true;
+    const hints = {
+      download: "Nothing was changed on the DashKit. Check your internet connection and try again.",
+      connect: "Nothing was changed on the DashKit. Unplug it, plug it back in, close other programs using it, and try again.",
+    };
+    setStatus(`Failed: ${err.message}`, "err",
+      hints[stage] ?? "The DashKit has no working firmware right now. Keep it plugged in (or re-plug it) and run the install again.");
+  } finally {
+    setBusy(false);
+  }
+});
+</script>
+</body>
+</html>
