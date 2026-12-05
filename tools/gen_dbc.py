@@ -32,10 +32,11 @@ except ImportError:
 def load_manifest(path):
     """Parse the annotated message manifest.
 
-    Each non-comment line is:  NAME  BUS  ROLE
+    Each non-comment line is:  NAME  BUS  ROLE  [PERIOD_MS]
       BUS  in {0, 1}
       ROLE in {decode, filter}
-    Returns a list of dicts {name, bus, role} in file order.
+      PERIOD_MS  optional: overrides the DBC's GenMsgCycleTime
+    Returns a list of dicts {name, bus, role, period_ms} in file order.
     """
     entries = []
     with open(path) as f:
@@ -44,12 +45,13 @@ def load_manifest(path):
             if not line:
                 continue
             parts = line.split()
-            if len(parts) != 3:
+            if len(parts) not in (3, 4):
                 sys.stderr.write(
-                    "error: %s:%d: expected 'NAME BUS ROLE', got %r\n"
+                    "error: %s:%d: expected 'NAME BUS ROLE [PERIOD_MS]', got %r\n"
                     % (path, lineno, line))
                 sys.exit(1)
-            name, bus_s, role = parts
+            name, bus_s, role = parts[:3]
+            period_ms = int(parts[3]) if len(parts) == 4 else None
             if bus_s not in ("0", "1"):
                 sys.stderr.write("error: %s:%d: bus must be 0 or 1, got %r\n"
                                  % (path, lineno, bus_s))
@@ -59,7 +61,8 @@ def load_manifest(path):
                     "error: %s:%d: role must be 'decode' or 'filter', got %r\n"
                     % (path, lineno, role))
                 sys.exit(1)
-            entries.append({"name": name, "bus": int(bus_s), "role": role})
+            entries.append({"name": name, "bus": int(bus_s), "role": role,
+                            "period_ms": period_ms})
     return entries
 
 
@@ -101,6 +104,10 @@ def generate(dbc_path, manifest_path, out_c, out_h):
     decode_entries = [e for e in manifest if e["role"] == "decode"]
     messages = [by_name[e["name"]] for e in decode_entries]
     bus_of = {e["name"]: e["bus"] for e in decode_entries}
+    # How often the car sends each message: the manifest's PERIOD_MS, else the
+    # DBC's GenMsgCycleTime, else 0 (unknown).
+    period_of = {e["name"]: e["period_ms"] or by_name[e["name"]].cycle_time or 0
+                 for e in decode_entries}
 
     # Per-bus ID lists: every manifest entry (decode + filter), grouped by its
     # bus, de-duplicated, in file order. The MCP251xFD driver receives the whole
@@ -224,6 +231,7 @@ def generate(dbc_path, manifest_path, out_c, out_h):
     h.append("    uint8_t  checksum_algo;")
     h.append("    int16_t  checksum_sig; // g_dbc_signals index, or -1")
     h.append("    int16_t  counter_sig;  // g_dbc_signals index, or -1")
+    h.append("    uint16_t period_ms;    // how often the car sends it, 0 = unknown")
     h.append("} dbc_message_t;")
     h.append("")
     h.append("#define DBC_MESSAGE_COUNT %d" % len(messages))
@@ -268,10 +276,11 @@ def generate(dbc_path, manifest_path, out_c, out_h):
     for m in msg_meta:
         msg = m["msg"]
         bus = bus_of[msg.name]  # data-driven from the manifest annotation
-        c.append('    { "%s", 0x%03X, %d, %d, %d, %d, %s, %d, %d },' % (
+        c.append('    { "%s", 0x%03X, %d, %d, %d, %d, %s, %d, %d, %d },' % (
             msg.name, msg.frame_id, msg.length, bus,
             m["sig_first"], m["sig_count"],
-            m["checksum_algo"], m["checksum_sig"], m["counter_sig"]))
+            m["checksum_algo"], m["checksum_sig"], m["counter_sig"],
+            period_of[msg.name]))
     c.append("};")
     c.append("")
 

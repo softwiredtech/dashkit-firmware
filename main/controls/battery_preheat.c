@@ -7,9 +7,8 @@
 // `AE 50 C8 28 FF 03 00 80` appears right after it, and the BMS/VCFRONT waste-heat
 // request (0x241/0x268) starts ~1 s later (comma rlog, 2026-09-06).
 //
-// Runs on the shared automation esp_timer (tick_period_ms = 100): NO dedicated
-// FreeRTOS task. Each tick read-modify-writes the car's live UI_tripPlanning
-// frame and forces the preheat fields via named DBC signals.
+// Runs on the shared automation timer (2 ms tick). After each of the car's
+// UI_tripPlanning frames it rewrites the frame with the preheat fields set.
 
 #include "automation.h"
 #include "battery_preheat.h"
@@ -24,8 +23,8 @@ static const char *TAG = "bat_preheat";
 
 #define BUS  1
 
-// Log roughly every 2 s (every 20 ticks at 100ms) so the bus log isn't flooded.
-#define PREHEAT_LOG_EVERY  20
+// Log every other frame sent (one a second) so the bus log isn't flooded.
+#define PREHEAT_LOG_EVERY  2
 
 // Captured 0x347 payload from a real car (post-2026 firmware) while its battery
 // was preheating. The pre-update 0x082 capture was AE 50 C5 80 FF 03 00 80; only
@@ -61,7 +60,13 @@ static void battery_preheat_init(automation_t *self)
 static void battery_preheat_on_tick(automation_t *self)
 {
     (void)self;
+    // Send right after each of the car's frames (every 1 s).
+    static can_follow_t follow;
     if (!s_enabled) {
+        follow = (can_follow_t){ 0 };
+        return;
+    }
+    if (!can_follow_due("UI_tripPlanning", &follow)) {
         return;
     }
 
@@ -117,7 +122,7 @@ static void battery_preheat_on_config(automation_t *self, uint8_t opcode, uint16
 
 automation_t battery_preheat_automation = {
     .name           = "battery_preheat",
-    .tick_period_ms = 100,
+    .tick_period_ms = 2,
     .init           = battery_preheat_init,
     .on_tick        = battery_preheat_on_tick,
     .on_config      = battery_preheat_on_config,

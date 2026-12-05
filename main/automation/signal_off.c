@@ -62,6 +62,7 @@ static void signal_off_tick(automation_t *self)
     if (gear >= 0) s_gear = gear;
     if (gear != GEAR_P || left == right) s_tries = 0;     // moved off P, signal stopped, or hazards
     if (s_tries == 0 || now < s_next_us) return;
+    if (!can_msg_clear("DAS_bodyControls")) return;   // the car's frame is due: try again next tick
 
     // Continue the car's own counter so the frame isn't dropped as a repeat; the live frame keeps every other
     // request (headlights, wipers, hazards) as Autopilot last sent it.

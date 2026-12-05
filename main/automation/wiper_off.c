@@ -13,6 +13,9 @@ static const char *TAG = "wiper_off";
 #define BUS  1
 
 #define DAS_BODY_CONTROLS_ID 0x3E9
+#define STALK_MSG   "SCCM_leftStalk"        // the car sends it every 50 ms
+#define SWITCH_MSG  "VCLEFT_switchStatus"   // the car sends it every 50 ms
+#define CAR_FRESH_MS  100   // no car frame this recent: send nothing
 
 // Persist the enabled flag so it survives a reboot/power-cycle even before the
 // Android app reconnects and re-syncs it.
@@ -55,32 +58,48 @@ static void load_enabled(void)
 }
 
 // ---- Wiper-off sequence (transient self-deleting task: blocking multi-step) ----
+// The car sends both messages too: each of ours goes right after one of its frames.
+static volatile bool s_seq_running;
+
 static void wiper_off_seq_task(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "sequence starting");
 
-    // Align our rolling counter with the car's live SCCM_leftStalk so the
-    // injected frames continue the sequence (next send emits last_seen + 1).
-    dbc_counter_seed_from_bus(BUS, "SCCM_leftStalk");
-
-    // Phase 1: hold the wiper button (wash/wipe = 1ST_DETENT) for 300ms at 100Hz.
+    // Phase 1: hold the wiper button (wash/wipe = 1ST_DETENT) for 300 ms: after
+    // each of the car's frames, ours every 10 ms until its next frame is due.
+    can_follow_t follow = { 0 };
     int64_t end = esp_timer_get_time() + 300000;
     while (esp_timer_get_time() < end) {
-        can_send(BUS, "SCCM_leftStalk", "SCCM_washWipeButtonStatus", 1, false);
-        vTaskDelay(pdMS_TO_TICKS(10));
+        if (!can_msg_fresh(STALK_MSG, CAR_FRESH_MS) || !can_follow_due(STALK_MSG, &follow)) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        // Continue the car's rolling counter (next send emits last_seen + 1).
+        dbc_counter_seed_from_bus(BUS, STALK_MSG);
+        do {
+            can_send(BUS, STALK_MSG, "SCCM_washWipeButtonStatus", 1, false);
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } while (can_msg_clear(STALK_MSG) && esp_timer_get_time() < end);
     }
 
     // Gap: let the car register the button hold.
     vTaskDelay(pdMS_TO_TICKS(100));
 
-    // Phase 2: scroll-down tick (swcLeftScrollTicks = -1, auto-muxed). Twice for
-    // reliability.
-    for (int i = 0; i < 2; i++) {
-        can_send(BUS, "VCLEFT_switchStatus", "VCLEFT_swcLeftScrollTicks", -1, false);
-        if (i == 0) vTaskDelay(pdMS_TO_TICKS(50));
+    // Phase 2: scroll-down tick (swcLeftScrollTicks = -1, auto-muxed), twice,
+    // each right after one of the car's frames. Gives up after 300 ms.
+    follow = (can_follow_t){ 0 };
+    int ticks = 0;
+    end = esp_timer_get_time() + 300000;
+    while (ticks < 2 && esp_timer_get_time() < end) {
+        if (can_msg_fresh(SWITCH_MSG, CAR_FRESH_MS) && can_follow_due(SWITCH_MSG, &follow)) {
+            can_send(BUS, SWITCH_MSG, "VCLEFT_swcLeftScrollTicks", -1, false);
+            ticks++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
     ESP_LOGI(TAG, "sequence done");
+    s_seq_running = false;
 
     vTaskDelete(NULL);
 }
@@ -126,9 +145,12 @@ static void wiper_off_on_frame(automation_t *self, const can_tagged_frame_t *fra
         double lss;
         bool adas_on = can_get(0, "DAS_status2", "DAS_lssState", &lss, false) == ESP_OK
                        && lss >= 2.0;
-        if (s_enabled && adas_on) {
+        if (s_enabled && adas_on && !s_seq_running) {
             ESP_LOGW(TAG, "DAS_wiperSpeed OFF->AUTO with ADAS on, triggering");
-            xTaskCreatePinnedToCore(wiper_off_seq_task, "wiper_off", 4096, NULL, 5, NULL, 0);
+            s_seq_running = true;
+            if (xTaskCreatePinnedToCore(wiper_off_seq_task, "wiper_off", 4096, NULL, 5, NULL, 0) != pdPASS) {
+                s_seq_running = false;
+            }
         } else {
             ESP_LOGI(TAG, "DAS_wiperSpeed OFF->AUTO, skipping (enabled=%d adas=%d)",
                      s_enabled, adas_on);

@@ -27,6 +27,7 @@ typedef enum {
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_enabled;
+static volatile bool s_pending;  // a hold was detected, its frame not sent yet
 static hold_state_t s_state;
 static int64_t s_last_sample_us;
 static int64_t s_hold_start_us;
@@ -115,9 +116,19 @@ static void auto_high_beam_on_frame(automation_t *self, const can_tagged_frame_t
     }
     portEXIT_CRITICAL(&s_lock);
 
-    if (!send) {
+    if (send) {
+        s_pending = true;   // sent from the tick, once the car's frames aren't due
+    }
+}
+
+// Sends the hold's frame once neither message's next car frame is due.
+static void auto_high_beam_on_tick(automation_t *self)
+{
+    (void)self;
+    if (!s_pending || !can_msg_clear(BODY_CONTROL_MSG) || !can_msg_clear(UI_CONTROL_MSG)) {
         return;
     }
+    s_pending = false;
     if (!s_lighting_msg || !can_msg_fresh(LIGHTING_MSG, CONTROL_MAX_AGE_MS) ||
         !can_msg_fresh(BODY_CONTROL_MSG, CONTROL_MAX_AGE_MS)) {
         ESP_LOGI(TAG, "hold detected, skipping: lighting or body controls unavailable");
@@ -209,6 +220,8 @@ static void auto_high_beam_on_config(automation_t *self, uint8_t opcode, uint16_
 automation_t auto_high_beam_automation = {
     .name      = "auto_high_beam",
     .init      = auto_high_beam_init,
+    .tick_period_ms = 2,
     .on_frame  = auto_high_beam_on_frame,
+    .on_tick   = auto_high_beam_on_tick,
     .on_config = auto_high_beam_on_config,
 };

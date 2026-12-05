@@ -63,6 +63,23 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
 // state (gear, speed) must not trust a value the bus stopped refreshing.
 bool can_msg_fresh(const char *msg, uint32_t max_age_ms);
 
+// ---- Sending beside the car's own frames ----
+// A frame sent at the same moment as the car's frame with the same id collides
+// with it. The car's period comes from dbc/used_messages.txt or the DBC.
+
+// True if the car's next frame of `msg` is not due (or the car stopped sending it).
+bool can_msg_clear(const char *msg);
+
+// State of one repeating sender; zero it when the sender starts.
+typedef struct {
+    int64_t car_us;   // arrival time of the last car frame followed
+    int64_t sent_us;  // when this sender last sent, 0 = not yet
+} can_follow_t;
+
+// True right after each new car frame, or once per period while the car is
+// silent. Call it every few ms.
+bool can_follow_due(const char *msg, can_follow_t *st);
+
 // One-shot send: zeroed frame, pack one signal (auto-writing its mux selector),
 // auto counter + checksum, transmit on `bus`. Names resolved internally.
 esp_err_t can_send(uint8_t bus, const char *msg, const char *sig, double value, bool scaling);
