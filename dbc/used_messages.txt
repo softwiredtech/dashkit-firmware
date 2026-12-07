@@ -1,7 +1,7 @@
 # Single source of truth for the CAN messages this system cares about.
 # Consumed by tools/gen_dbc.py to emit main/can/dbc/dbc_generated.{c,h}.
 #
-# Columns (whitespace separated):  NAME  BUS  ROLE
+# Columns (whitespace separated):  NAME  BUS  ROLE  [PERIOD_MS]
 #   BUS  = 0 (chassis / party) or 1 (vehicle) -- the physical bus the frame
 #          rides on.
 #   ROLE = decode : firmware decodes this message's signals on-device (full
@@ -9,6 +9,8 @@
 #          filter : firmware does NOT decode it; the frame reaches the DashPilot
 #                   app over BLE while the app hasn't sent its own CAN filter.
 #                   No signal table is emitted.
+#   PERIOD_MS = optional: how often the car sends it, where the DBC's
+#          GenMsgCycleTime is missing or wrong.
 # Both buses are received in full, so the number of entries is not limited by
 # the MCP251xFD's 32 filters.
 #
@@ -20,14 +22,14 @@
 # CAN filter of its own.
 
 # ---- Firmware-decoded messages (all on the vehicle bus) ----
-SCCM_leftStalk        1 decode   # wiper-off: left-stalk wiper button + counter/checksum
+SCCM_leftStalk        1 decode 50    # wiper-off: left-stalk wiper button + counter/checksum
 VCLEFT_switchStatus   1 decode   # wiper-off scroll-tick; also app: buckle status
 DAS_bodyControls      1 decode   # wiper-off: DAS_wiperSpeed trigger; signal off in Park: turn signal cancel
 UI_status2            1 decode   # multi-finger: UI_activeTouchPoints
 UI_vehicleControl     1 decode   # vehicle control: closure / mirror fold
 UI_vehicleControl2    1 decode   # vehicle control: glovebox (RMW)
 UI_chargeRequest      1 decode   # vehicle control: charge port open/close (RMW)
-UI_tripPlanning       1 decode   # battery preheat: faked supercharger nav (raw RMW)
+UI_tripPlanning       1 decode 1000  # battery preheat: faked supercharger nav (raw RMW)
 UI_hvacRequest        1 decode   # rear AC fan toggle; also app: climate setpoint
 UI_powertrainControl  1 decode   # sport kick-down: UI_pedalMap (RMW)
 UI_ventPanelControlRequest 1 decode  # ac swing: UI_ventPanelLeftPositionX (RMW)

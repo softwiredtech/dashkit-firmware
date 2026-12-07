@@ -34,9 +34,9 @@ static const char *TAG = "climate_keep";
 // UI_hvacReqKeepClimateOn: no VAL_ table; guessed 1=Keep/2=Dog/3=Camp, unverified.
 #define HVAC_KEEP_MODE     1
 
-#define INJECT_MS      10   // 100Hz, matches the rear-fan injector on this frame
-#define TX_LOG_EVERY   200  // ~2s at 10ms
-#define SHUTOFF_REPS   20   // ~200ms burst commanding climate OFF at the deadline
+#define INJECT_MS      2    // ours goes out within 2 ms of the car's frame
+#define TX_LOG_EVERY   4    // log every 4th frame sent (about every 2 s)
+#define SHUTOFF_REPS   3    // climate-off frames sent at the deadline, one after each car frame
 
 // Reject a snapshot older than this: only keep climate that was running as you left.
 #define SNAPSHOT_FRESH_US  (30LL * 1000 * 1000)  // 30 s
@@ -140,9 +140,9 @@ static void climate_keep_init(automation_t *self)
     s_active = false;
     xTaskCreatePinnedToCore(climate_keep_inject_task, "climate_keep_inj", 4096,
                             NULL, 5, NULL, 0);
-    ESP_LOGI(TAG, "climate-keep ready (%s), window=%umin, keep-mode=%d, inject=%dms",
+    ESP_LOGI(TAG, "climate-keep ready (%s), window=%umin, keep-mode=%d",
              s_enabled ? "ENABLED" : "disabled",
-             s_keep_minutes, HVAC_KEEP_MODE, INJECT_MS);
+             s_keep_minutes, HVAC_KEEP_MODE);
 }
 
 static void climate_keep_on_frame(automation_t *self, const can_tagged_frame_t *frame)
@@ -205,25 +205,31 @@ static void climate_keep_inject_task(void *arg)
     dbc_sig_t sig_power = dbc_sig(m, "UI_hvacReqUserPowerState");
     dbc_sig_t sig_keep  = dbc_sig(m, "UI_hvacReqKeepClimateOn");
     uint32_t count = 0;
+    can_follow_t follow = { 0 };
 
     while (true) {
-        if (s_active) {
+        if (!s_active) {
+            follow = (can_follow_t){ 0 };
+        } else {
             int64_t now = esp_timer_get_time();
             if (now >= s_deadline_us) {
                 // Deadline: actively command climate OFF instead of going silent,
                 // so a latched KeepClimateOn mode doesn't linger past the window.
-                for (int i = 0; i < SHUTOFF_REPS; i++) {
-                    can_frame_t f = s_snapshot;
-                    dbc_pack(f.data, sig_power, HVAC_POWER_OFF);
-                    dbc_pack(f.data, sig_keep,  HVAC_KEEP_OFF);
-                    can_frame_send(BUS, HVAC_MSG, &f);
+                for (int i = 0; i < SHUTOFF_REPS; ) {
+                    if (can_follow_due(HVAC_MSG, &follow)) {
+                        can_frame_t f = s_snapshot;
+                        dbc_pack(f.data, sig_power, HVAC_POWER_OFF);
+                        dbc_pack(f.data, sig_keep,  HVAC_KEEP_OFF);
+                        can_frame_send(BUS, HVAC_MSG, &f);
+                        i++;
+                    }
                     vTaskDelay(pdMS_TO_TICKS(INJECT_MS));
                 }
-                ESP_LOGW(TAG, "shutoff burst sent (%d frames)", SHUTOFF_REPS);
+                ESP_LOGW(TAG, "shutoff sent (%d frames)", SHUTOFF_REPS);
                 stop_injection("keep window elapsed");
             } else if (!s_snapshot_valid) {
                 stop_injection("snapshot lost");
-            } else {
+            } else if (can_follow_due(HVAC_MSG, &follow)) {
                 can_frame_t f = s_snapshot;
                 dbc_pack(f.data, sig_power, HVAC_POWER_ON);
                 dbc_pack(f.data, sig_keep,  HVAC_KEEP_MODE);

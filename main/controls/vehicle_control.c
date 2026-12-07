@@ -24,9 +24,7 @@ static const char *TAG = "veh_ctrl";
 #define REAR_FAN_OFF        1
 #define REAR_FAN_HIGH       4
 
-#define INJECT_TICK_MS      5   // injector loop period; per-injector rates are multiples
-#define REAR_FAN_INJECT_MS   10
-#define MIRROR_DIP_INJECT_MS 5   // car's 0x273 is ~500ms; 200Hz keeps its frames from landing
+#define INJECT_TICK_MS      2   // ours goes out within 2 ms of the car's frame
 
 #define GEAR_BUS      0
 #define GEAR_REVERSE  2
@@ -71,21 +69,19 @@ static QueueHandle_t s_queue = NULL;
 static SemaphoreHandle_t s_unlatch_sem = NULL;   // given on each car 0x1F9 while unlatching
 static volatile uint32_t s_unlatch_id = 0;      // 0 = no unlatch in progress
 
-// Continuous RMW injector: overrides one signal on the car's live frame every
-// period_ms until the car's own value moves away from the baseline captured
-// at start (driver changed it in the UI) or target is cleared.
+// Overrides one signal on the car's live frame, after each of the car's frames,
+// until the driver changes it on the screen or target is cleared.
 typedef struct {
     const char  *name;
     const char  *msg;
     const char  *sig;
-    unsigned     period_ms;
-    unsigned     elapsed_ms;
+    can_follow_t follow;
     volatile int target;    // -1 = idle
     volatile int baseline;  // car's value when injection started, -1 = unknown
 } injector_t;
 
-static injector_t s_rear_fan   = { "rear fan",   "UI_hvacRequest",    "UI_hvacReqSecondRowState", REAR_FAN_INJECT_MS,   0, -1, -1 };
-static injector_t s_mirror_dip = { "mirror dip", "UI_vehicleControl", "UI_mirrorDipOnReverse",    MIRROR_DIP_INJECT_MS, 0, -1, -1 };
+static injector_t s_rear_fan   = { "rear fan",   "UI_hvacRequest",    "UI_hvacReqSecondRowState", { 0 }, -1, -1 };
+static injector_t s_mirror_dip = { "mirror dip", "UI_vehicleControl", "UI_mirrorDipOnReverse",    { 0 }, -1, -1 };
 
 // Config opcodes are not CAN frames: they route to an automation's on_config.
 static bool is_config_opcode(uint8_t opcode)
@@ -114,11 +110,23 @@ static const vc_command_t *find_command(uint8_t opcode)
     return NULL;
 }
 
+// Wait while the car's next frame of `msg` is due, so ours doesn't overlap it.
+static void wait_clear(const char *msg)
+{
+    while (!can_msg_clear(msg)) {
+        vTaskDelay(1);
+    }
+}
+
+// On the car's live frame, so its other signals keep their values (zeroed until one is seen).
 static void send_burst(const vc_command_t *cmd, uint16_t value)
 {
     ESP_LOGI(TAG, "cmd 0x%02X -> %s.%s = %u", cmd->opcode, cmd->msg, cmd->sig, value);
     for (int i = 0; i < VC_BURST_REPEATS; i++) {
-        can_send(VC_BUS, cmd->msg, cmd->sig, value, false);
+        wait_clear(cmd->msg);
+        if (can_send_live(VC_BUS, cmd->msg, cmd->sig, value, false) == ESP_ERR_NOT_FOUND) {
+            can_send(VC_BUS, cmd->msg, cmd->sig, value, false);
+        }
         vTaskDelay(pdMS_TO_TICKS(VC_BURST_GAP_MS));
     }
 }
@@ -141,12 +149,14 @@ static void send_rmw_pulse(const vc_command_t *cmd, uint16_t value)
     }
 
     for (int i = 0; i < hold_reps; i++) {
+        wait_clear(cmd->msg);
         esp_err_t err = live ? can_send_live(VC_BUS, cmd->msg, cmd->sig, value, false)
                              : can_send(VC_BUS, cmd->msg, cmd->sig, value, false);
         if (err != ESP_OK) return;
         vTaskDelay(pdMS_TO_TICKS(VC_RMW_GAP_MS));
     }
     for (int i = 0; i < VC_RMW_RELEASE_REPS; i++) {
+        wait_clear(cmd->msg);
         esp_err_t err = live ? can_send_live(VC_BUS, cmd->msg, cmd->sig, 0, false)
                              : can_send(VC_BUS, cmd->msg, cmd->sig, 0, false);
         if (err != ESP_OK) break;
@@ -169,12 +179,13 @@ static void rear_fan_toggle(void)
         int s = (int)cur;
         s_rear_fan.baseline = s;
         target = (s == REAR_FAN_AUTO || s == REAR_FAN_OFF) ? REAR_FAN_HIGH : REAR_FAN_OFF;
-        ESP_LOGI(TAG, "rear fan: bus=%d, inject %d @ %ums", s, target, s_rear_fan.period_ms);
+        ESP_LOGI(TAG, "rear fan: bus=%d, inject %d", s, target);
     } else {
         s_rear_fan.baseline = -1;  // unknown: injector captures it on first read
         target = REAR_FAN_HIGH;  // no live frame yet: default to turning it on
-        ESP_LOGW(TAG, "rear fan: no live frame, inject %d @ %ums", target, s_rear_fan.period_ms);
+        ESP_LOGW(TAG, "rear fan: no live frame, inject %d", target);
     }
+    s_rear_fan.follow = (can_follow_t){ 0 };
     s_rear_fan.target = target;
 }
 
@@ -232,8 +243,11 @@ static void door_unlatch(uint16_t door)
     s_unlatch_id = f.id;
     TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(UNLATCH_HOLD_MS);
     while ((int32_t)(end - xTaskGetTickCount()) > 0) {
-        // A full TX FIFO (busy bus) just costs one frame; keep the hold going.
-        can_frame_send(VC_BUS, "VCSEC_requests", &f);
+        // Not while the car's next frame is due. A full TX FIFO (busy bus) just
+        // costs one frame; keep the hold going.
+        if (can_msg_clear("VCSEC_requests")) {
+            can_frame_send(VC_BUS, "VCSEC_requests", &f);
+        }
         xSemaphoreTake(s_unlatch_sem, pdMS_TO_TICKS(UNLATCH_FILL_MS));
     }
     s_unlatch_id = 0;
@@ -275,8 +289,9 @@ static void mirror_dip_toggle(void)
         return;
     }
     s_mirror_dip.baseline = bus;
+    s_mirror_dip.follow = (can_follow_t){ 0 };
     s_mirror_dip.target = target;
-    ESP_LOGI(TAG, "mirror dip: %d -> %d, inject @ %ums", effective, target, s_mirror_dip.period_ms);
+    ESP_LOGI(TAG, "mirror dip: %d -> %d", effective, target);
 }
 
 static bool injector_externally_changed(injector_t *inj)
@@ -297,9 +312,7 @@ static void injector_step(injector_t *inj)
 {
     int target = inj->target;
     if (target < 0) return;
-    inj->elapsed_ms += INJECT_TICK_MS;
-    if (inj->elapsed_ms < inj->period_ms) return;
-    inj->elapsed_ms = 0;
+    if (!can_follow_due(inj->msg, &inj->follow)) return;
     if (injector_externally_changed(inj)) {
         ESP_LOGI(TAG, "%s: bus changed from baseline %d, stop injecting",
                  inj->name, inj->baseline);

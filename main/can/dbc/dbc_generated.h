@@ -31,6 +31,7 @@ typedef struct {
     uint8_t  checksum_algo;
     int16_t  checksum_sig; // g_dbc_signals index, or -1
     int16_t  counter_sig;  // g_dbc_signals index, or -1
+    uint16_t period_ms;    // how often the car sends it, 0 = unknown
 } dbc_message_t;
 
 #define DBC_MESSAGE_COUNT 20

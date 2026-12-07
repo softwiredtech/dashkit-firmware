@@ -203,6 +203,58 @@ int main(void)
         CHECK(!can_msg_fresh("NoSuchMessage", 500), "unknown message should not be fresh");
     }
 
+    // 11. Following the car's frames: one send right after each, none while its next is due, our own clock while
+    //     it is silent. UI_chargeRequest (0x333): the car sends it every 500 ms.
+    {
+        uint8_t d[4] = {0};
+        can_follow_t st = {0};
+        CHECK(g_dbc_messages[dbc_msg("UI_chargeRequest")].period_ms == 500, "UI_chargeRequest period from the DBC");
+        g_fake_time_us = 20 * 1000 * 1000;
+        set_live(0x333, 4, d);
+        CHECK(can_follow_due("UI_chargeRequest", &st), "first call right after a car frame: due");
+        g_fake_time_us += 5 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "same car frame: not due again");
+        g_fake_time_us += 295 * 1000;
+        CHECK(can_msg_clear("UI_chargeRequest"), "300 ms after the car's frame: clear");
+        g_fake_time_us += 180 * 1000;
+        CHECK(!can_msg_clear("UI_chargeRequest"), "480 ms after: the car's next frame is due");
+        g_fake_time_us += 20 * 1000;
+        set_live(0x333, 4, d);
+        g_fake_time_us += 3 * 1000;
+        CHECK(can_follow_due("UI_chargeRequest", &st), "after the car's next frame: due");
+        g_fake_time_us += 1000 * 1000;
+        CHECK(can_msg_clear("UI_chargeRequest"), "car silent for 2 periods: clear");
+        CHECK(can_follow_due("UI_chargeRequest", &st), "car silent: due on our own clock");
+        g_fake_time_us += 100 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "own clock: not again within the period");
+        g_fake_time_us += 400 * 1000;
+        CHECK(can_follow_due("UI_chargeRequest", &st), "own clock: due a period later");
+
+        st = (can_follow_t){0};
+        set_live(0x333, 4, d);
+        g_fake_time_us += 450 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "first call while the car's next frame is due: wait");
+        g_fake_time_us += 50 * 1000;
+        set_live(0x333, 4, d);
+        g_fake_time_us += 2 * 1000;
+        CHECK(can_follow_due("UI_chargeRequest", &st), "then right after it: due");
+        can_follow_t none = {0};
+        CHECK(can_follow_due("EPBR_internalStatus", &none), "never seen: due at once");
+    }
+
+    // 12. Every message the DashKit sends beside the car's frames has a period.
+    {
+        const char *sent[] = { "UI_vehicleControl", "UI_vehicleControl2", "UI_hvacRequest", "UI_chargeRequest",
+                               "UI_powertrainControl", "UI_ventPanelControlRequest", "UI_tripPlanning",
+                               "DAS_bodyControls", "VCSEC_requests", "SCCM_leftStalk", "VCLEFT_switchStatus" };
+        for (size_t i = 0; i < sizeof(sent) / sizeof(sent[0]); i++) {
+            dbc_msg_t m = dbc_msg(sent[i]);
+            CHECK(m >= 0 && g_dbc_messages[m].period_ms > 0, "%s has a period", sent[i]);
+        }
+        CHECK(g_dbc_messages[dbc_msg("UI_tripPlanning")].period_ms == 1000, "UI_tripPlanning: 1000 ms from the manifest");
+        CHECK(g_dbc_messages[dbc_msg("SCCM_leftStalk")].period_ms == 50, "SCCM_leftStalk: 50 ms from the manifest");
+    }
+
     printf("\n%s\n", g_fail ? "TESTS FAILED" : "ALL TESTS PASSED");
     return g_fail ? 1 : 0;
 }
