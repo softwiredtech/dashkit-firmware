@@ -8,7 +8,11 @@
 # deterministic and match what the DashPilot app expects. This works with the
 # default Firebase Storage security rules — no need to make the bucket public.
 #
-# Requires: gsutil (Google Cloud SDK), shasum.
+# Also builds the listen-only variant from the same source and publishes it on
+# its own track, gs://<BUCKET>/<PREFIX>-readonly/, as dashkit-<version>-readonly.bin
+# with its own manifest.json (ota/readonly/manifest.json, same tokens).
+#
+# Requires: gcloud (Google Cloud SDK), shasum, idf.py (. ./esp-idf/export.sh).
 #
 # Usage:
 #   tools/publish_ota.sh <version> [path-to-bin]
@@ -42,30 +46,55 @@ if [[ ! -f "$BIN" ]]; then
   exit 1
 fi
 
-BIN_NAME="dashkit-${VERSION}.bin"
-SHA=$(shasum -a 256 "$BIN" | awk '{print $1}')
-BIN_URL="https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${PREFIX}%2F${BIN_NAME}?alt=media&token=${BIN_TOKEN}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RO_DIR="${ROOT}/build-listen-only"
+RO_BIN="${RO_DIR}/dashkit-firmware.bin"
 
-echo "Uploading ${BIN} -> gs://${BUCKET}/${PREFIX}/${BIN_NAME}"
-gcloud storage cp "$BIN" "gs://${BUCKET}/${PREFIX}/${BIN_NAME}" \
-    --content-type=application/octet-stream \
-    --custom-metadata="firebaseStorageDownloadTokens=${BIN_TOKEN}"
+if ! command -v idf.py >/dev/null; then
+  echo "idf.py not found: run '. ./esp-idf/export.sh' first" >&2
+  exit 1
+fi
+echo "Building listen-only variant in ${RO_DIR}"
+(cd "$ROOT" && idf.py -B "$RO_DIR" -D SDKCONFIG="${RO_DIR}/sdkconfig" \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build)
+if ! grep -q '^CONFIG_DASHKIT_LISTEN_ONLY=y$' "${RO_DIR}/sdkconfig"; then
+  echo "listen-only build is not listen-only (check ${RO_DIR}/sdkconfig)" >&2
+  exit 1
+fi
 
-# Regenerate the manifest for this release.
-cat > "$(dirname "$0")/../ota/manifest.json" <<EOF
+# publish <prefix> <bin> <bin-name> <manifest-path> <notes>
+publish() {
+  local prefix="$1" bin="$2" name="$3" manifest="$4" notes="$5"
+  local sha url
+  sha=$(shasum -a 256 "$bin" | awk '{print $1}')
+  url="https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${prefix}%2F${name}?alt=media&token=${BIN_TOKEN}"
+
+  echo "Uploading ${bin} -> gs://${BUCKET}/${prefix}/${name}"
+  gcloud storage cp "$bin" "gs://${BUCKET}/${prefix}/${name}" \
+      --content-type=application/octet-stream \
+      --custom-metadata="firebaseStorageDownloadTokens=${BIN_TOKEN}"
+
+  mkdir -p "$(dirname "$manifest")"
+  cat > "$manifest" <<EOF
 {
   "version": "${VERSION}",
-  "url": "${BIN_URL}",
-  "sha256": "${SHA}",
-  "notes": "OTA update ${VERSION}."
+  "url": "${url}",
+  "sha256": "${sha}",
+  "notes": "${notes}"
 }
 EOF
 
-echo "Uploading manifest -> gs://${BUCKET}/${PREFIX}/manifest.json"
-gcloud storage cp "$(dirname "$0")/../ota/manifest.json" "gs://${BUCKET}/${PREFIX}/manifest.json" \
-    --content-type=application/json \
-    --custom-metadata="firebaseStorageDownloadTokens=${MANIFEST_TOKEN}"
+  echo "Uploading manifest -> gs://${BUCKET}/${prefix}/manifest.json"
+  gcloud storage cp "$manifest" "gs://${BUCKET}/${prefix}/manifest.json" \
+      --content-type=application/json \
+      --custom-metadata="firebaseStorageDownloadTokens=${MANIFEST_TOKEN}"
 
-echo
-echo "Published ${VERSION} (sha256=${SHA})."
-echo "Manifest URL: https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${PREFIX}%2Fmanifest.json?alt=media&token=${MANIFEST_TOKEN}"
+  echo "Published ${VERSION} to ${prefix}/ (sha256=${sha})."
+  echo "Manifest URL: https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${prefix}%2Fmanifest.json?alt=media&token=${MANIFEST_TOKEN}"
+  echo
+}
+
+publish "$PREFIX" "$BIN" "dashkit-${VERSION}.bin" \
+    "${ROOT}/ota/manifest.json" "OTA update ${VERSION}."
+publish "${PREFIX}-readonly" "$RO_BIN" "dashkit-${VERSION}-readonly.bin" \
+    "${ROOT}/ota/readonly/manifest.json" "OTA update ${VERSION} (read-only)."
