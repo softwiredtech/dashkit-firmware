@@ -2,6 +2,7 @@
 # Host tests for the CAN path (plain gcc, no ESP-IDF):
 #   test_dbc         the DBC signal engine
 #   test_can_stream  the MCP251xFD receive/transmit core against a model of the chip
+#   test_regen_limit the regen limit automation (steps, P reset, ramp)
 #   test_can_filter  the app CAN filter against the generated manifest tables
 set -euo pipefail
 
@@ -33,6 +34,16 @@ cc -std=gnu11 -Wall -Wextra -Werror "${SAN[@]}" "${INC[@]}" \
    "${REPO_ROOT}/main/can/mcp251xfd_stream.c" \
    -o "${OUT}/test_can_stream"
 "${OUT}/test_can_stream"
+
+echo "==> Regen limit"
+# The log shim compiles the log calls away, leaving TAG and log arguments unused.
+cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter "${SAN[@]}" "${INC[@]}" \
+   -I "${REPO_ROOT}/main/controls" -I "${REPO_ROOT}/main/automation" \
+   "${SCRIPT_DIR}/test_regen_limit.c" \
+   "${REPO_ROOT}/main/can/dbc/dbc.c" \
+   "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
+   -lm -o "${OUT}/test_regen_limit"
+"${OUT}/test_regen_limit"
 
 echo "==> CAN filter"
 # -Wno-unused-variable: the log shim compiles the log calls away, leaving the module's TAG unused.
