@@ -2,6 +2,7 @@
 // pedal is past the threshold in Drive.
 
 #include "automation.h"
+#include "regen_limit.h"
 #include "dbc.h"
 #include "vehicle_control.h"
 
@@ -49,6 +50,11 @@ static volatile bool s_active = false;
 static volatile int  s_baseline = -1;
 
 static void inject_task(void *arg);
+
+bool sport_kickdown_injecting(void)
+{
+    return s_active;
+}
 
 static void save_config(void)
 {
@@ -225,6 +231,7 @@ static void inject_task(void *arg)
                 stop_injection("live frame lost");
             } else {
                 dbc_pack(f.data, sig_map, MAP_SPORT);
+                regen_limit_apply(f.data);  // keep an active regen limit
                 esp_err_t err = can_frame_send(PT_BUS, PT_MSG, &f);
                 if ((count++ % TX_LOG_EVERY) == 0) {
                     ESP_LOGI(TAG, "TX 0x334 %02X %02X %02X %02X %02X %02X %02X %02X (%s)",

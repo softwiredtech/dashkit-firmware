@@ -44,6 +44,7 @@ idf_component_register(
         "automation/sport_kickdown.c"
         "automation/signal_off.c"
         "automation/ac_swing.c"
+        "automation/regen_limit.c"
         "ble/ble_server.c"
         "ble/ble_ota.c"
         "ble/ble_appchan.c"
