@@ -9,6 +9,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "sdkconfig.h"
 #include <stdio.h>
 
 static const char *TAG = "multi_finger";
@@ -150,6 +151,10 @@ static void fire_action(uint8_t fingers, uint8_t action)
         ESP_LOGI(TAG, "%u-finger tap -> door unlatch %u", fingers, action - MULTI_FINGER_ACTION_UNLATCH_FL);
         vehicle_control_submit(VC_CMD_DOOR_UNLATCH, action - MULTI_FINGER_ACTION_UNLATCH_FL);
         break;
+    case MULTI_FINGER_ACTION_REGEN_CYCLE:
+        ESP_LOGI(TAG, "%u-finger tap -> regen limit cycle", fingers);
+        vehicle_control_submit(VC_CMD_REGEN_LIMIT_CYCLE, 0);
+        break;
     default:
         break;
     }
@@ -223,6 +228,12 @@ static void multi_finger_on_frame(automation_t *self, const can_tagged_frame_t *
         return;
     }
     uint8_t action = s_actions[peak - MULTI_FINGER_MIN_FINGERS];
+#if CONFIG_DASHKIT_REGEN_CYCLE_FINGERS
+    // A build-time binding wins over the app binding for this finger count.
+    if (peak == CONFIG_DASHKIT_REGEN_CYCLE_FINGERS) {
+        action = MULTI_FINGER_ACTION_REGEN_CYCLE;
+    }
+#endif
     if (action == MULTI_FINGER_ACTION_NONE) {
         return;
     }

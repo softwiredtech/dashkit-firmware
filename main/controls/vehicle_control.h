@@ -30,7 +30,8 @@ typedef enum {
     // finger count (3..5) in the high byte and the action in the low byte:
     //   value = (fingers << 8) | multi_finger_action_t
     // action: 0=none 1=glovebox 2=preheat 3=mirror_fold 4=frunk 5=trunk
-    //         6=charge_port 7=rear_fan 8=mirror_dip 9=ac_swing.
+    //         6=charge_port 7=rear_fan 8=mirror_dip 9=ac_swing
+    //         10..13=door unlatch FL/FR/RL/RR 14=regen limit cycle.
     VC_CMD_MULTI_FINGER_ACTION = 0x40,
 
     // --- Auto wiper-off automation toggle ---

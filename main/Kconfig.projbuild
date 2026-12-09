@@ -48,6 +48,17 @@ menu "DashKit"
             framed capture stream on session start. The CAN controller mode and
             native transmit paths are unchanged.
 
+    config DASHKIT_REGEN_CYCLE_FINGERS
+        int "Finger count that cycles the regen limit (0 = none)"
+        range 0 5
+        default 0
+        help
+            A tap with this many fingers (3, 4 or 5) on the center screen
+            steps the regen limit: 0 % -> 25 % -> 50 % -> 75 % -> car default.
+            This binding replaces the app binding for the same finger count.
+            The limit resets when the car shifts to P. 0 disables the
+            binding. Not confirmed on a car: test on a closed area first.
+
     config DASHKIT_LISTEN_ONLY
         bool "Listen-only build (never transmit on the CAN buses)"
         default n
