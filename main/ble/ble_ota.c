@@ -49,6 +49,8 @@ static uint32_t s_fw_size = 0;
 static uint32_t s_received = 0;
 static bool s_ota_in_progress = false;
 static uint32_t s_last_progress_notify = 0;
+// Link that began the update; only it may send data or abort.
+static uint16_t s_ota_conn = BLE_HS_CONN_HANDLE_NONE;
 
 // BLE handles
 static uint16_t s_ota_status_val_handle;
@@ -56,9 +58,9 @@ static uint16_t s_ota_status_val_handle;
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-static void send_status(uint8_t code, const uint8_t *payload, size_t payload_len)
+static void send_status(uint16_t conn, uint8_t code,
+                        const uint8_t *payload, size_t payload_len)
 {
-    uint16_t conn = ble_server_get_conn_handle();
     if (conn == BLE_HS_CONN_HANDLE_NONE) return;
 
     uint8_t buf[6];
@@ -82,12 +84,18 @@ static void send_progress(void)
     payload[1] = (s_received >>  8) & 0xFF;
     payload[2] = (s_received >> 16) & 0xFF;
     payload[3] = (s_received >> 24) & 0xFF;
-    send_status(OTA_STATUS_PROGRESS, payload, 4);
+    send_status(s_ota_conn, OTA_STATUS_PROGRESS, payload, 4);
 }
 
-static void send_error(uint8_t err_code)
+// Errors go to the link that wrote, even when no transfer is running.
+static void send_error(uint16_t conn, uint8_t err_code)
 {
-    send_status(OTA_STATUS_ERROR, &err_code, 1);
+    send_status(conn, OTA_STATUS_ERROR, &err_code, 1);
+}
+
+static bool from_other_link(uint16_t conn)
+{
+    return s_ota_in_progress && conn != s_ota_conn;
 }
 
 static void ota_cleanup(void)
@@ -101,6 +109,7 @@ static void ota_cleanup(void)
     s_received = 0;
     s_ota_in_progress = false;
     s_last_progress_notify = 0;
+    s_ota_conn = BLE_HS_CONN_HANDLE_NONE;
 }
 
 static void reboot_timer_cb(void *arg)
@@ -113,11 +122,12 @@ static void reboot_timer_cb(void *arg)
 // OTA command handling
 // ---------------------------------------------------------------------------
 // Returns true on success, false on failure (ATT error should be returned)
-static bool handle_begin(const uint8_t *data, uint16_t len)
+static bool handle_begin(uint16_t conn, const uint8_t *data, uint16_t len)
 {
+    // Rejected before touching a running transfer, so it keeps its owner.
     if (len < 5) {
         ESP_LOGE(TAG, "Begin command too short");
-        send_error(0x01);
+        send_error(conn, 0x01);
         return false;
     }
 
@@ -125,32 +135,33 @@ static bool handle_begin(const uint8_t *data, uint16_t len)
         ESP_LOGW(TAG, "OTA already in progress, aborting previous");
         ota_cleanup();
     }
+    s_ota_conn = conn;
 
     s_fw_size = data[1] | (data[2] << 8) | (data[3] << 16) | (data[4] << 24);
     if (s_fw_size == 0) {
         ESP_LOGE(TAG, "Invalid firmware size: 0");
-        send_error(0x02);
+        send_error(conn, 0x02);
         return false;
     }
 
     s_update_partition = esp_ota_get_next_update_partition(NULL);
     if (!s_update_partition) {
         ESP_LOGE(TAG, "No OTA partition available");
-        send_error(0x03);
+        send_error(conn, 0x03);
         return false;
     }
 
     if (s_fw_size > s_update_partition->size) {
         ESP_LOGE(TAG, "Firmware too large: %lu > %lu",
                  (unsigned long)s_fw_size, (unsigned long)s_update_partition->size);
-        send_error(0x04);
+        send_error(conn, 0x04);
         return false;
     }
 
     esp_err_t err = esp_ota_begin(s_update_partition, s_fw_size, &s_ota_handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
-        send_error(0x05);
+        send_error(conn, 0x05);
         return false;
     }
 
@@ -172,16 +183,16 @@ static void handle_abort(void)
     ota_cleanup();
 }
 
-static void handle_data(const uint8_t *data, uint16_t len)
+static void handle_data(uint16_t conn, const uint8_t *data, uint16_t len)
 {
     if (!s_ota_in_progress) {
-        send_error(0x10);
+        send_error(conn, 0x10);
         return;
     }
 
     if (s_received + len > s_fw_size) {
         ESP_LOGE(TAG, "Received more data than expected");
-        send_error(0x11);
+        send_error(conn, 0x11);
         ota_cleanup();
         return;
     }
@@ -189,7 +200,7 @@ static void handle_data(const uint8_t *data, uint16_t len)
     esp_err_t err = esp_ota_write(s_ota_handle, data, len);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
-        send_error(0x12);
+        send_error(conn, 0x12);
         ota_cleanup();
         return;
     }
@@ -211,7 +222,7 @@ static void handle_data(const uint8_t *data, uint16_t len)
 
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_end failed (image invalid): %s", esp_err_to_name(err));
-            send_error(0x13);
+            send_error(conn, 0x13);
             ota_cleanup();
             return;
         }
@@ -219,7 +230,7 @@ static void handle_data(const uint8_t *data, uint16_t len)
         err = esp_ota_set_boot_partition(s_update_partition);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
-            send_error(0x14);
+            send_error(conn, 0x14);
             ota_cleanup();
             return;
         }
@@ -228,7 +239,8 @@ static void handle_data(const uint8_t *data, uint16_t len)
         ESP_LOGI(TAG, "OTA successful, rebooting in 1s...");
 
         // Send completion notification
-        send_status(OTA_STATUS_DONE, NULL, 0);
+        send_status(s_ota_conn, OTA_STATUS_DONE, NULL, 0);
+        s_ota_conn = BLE_HS_CONN_HANDLE_NONE;
 
         // Reboot after a short delay to let the notification be sent
         const esp_timer_create_args_t timer_args = {
@@ -247,7 +259,6 @@ static void handle_data(const uint8_t *data, uint16_t len)
 static int ota_ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
 
@@ -264,11 +275,22 @@ static int ota_ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
 
     switch (buf[0]) {
     case OTA_CMD_BEGIN:
-        if (!handle_begin(buf, copy_len)) {
+        if (conn_handle != ble_server_get_conn_handle()) {
+            ESP_LOGW(TAG, "OTA begin from non-active handle %d rejected", conn_handle);
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
+        }
+        if (!handle_begin(conn_handle, buf, copy_len)) {
+            // A failed begin leaves nothing behind; a running transfer is kept.
+            if (!s_ota_in_progress) {
+                ota_cleanup();
+            }
             return BLE_ATT_ERR_UNLIKELY;
         }
         break;
     case OTA_CMD_ABORT:
+        if (from_other_link(conn_handle)) {
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
+        }
         handle_abort();
         break;
     default:
@@ -282,12 +304,15 @@ static int ota_ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
 static int ota_data_access(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
 
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+
+    if (from_other_link(conn_handle)) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     }
 
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
@@ -296,12 +321,12 @@ static int ota_data_access(uint16_t conn_handle, uint16_t attr_handle,
     // Read data from mbuf chain
     uint8_t *buf = malloc(len);
     if (!buf) {
-        send_error(0x20);
+        send_error(conn_handle, 0x20);
         return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
 
     os_mbuf_copydata(ctxt->om, 0, len, buf);
-    handle_data(buf, len);
+    handle_data(conn_handle, buf, len);
     free(buf);
 
     return 0;
@@ -371,9 +396,9 @@ esp_err_t ble_ota_init(void)
     return ESP_OK;
 }
 
-void ble_ota_on_disconnect(void)
+void ble_ota_on_disconnect(uint16_t conn_handle)
 {
-    if (s_ota_in_progress) {
+    if (s_ota_in_progress && conn_handle == s_ota_conn) {
         ESP_LOGW(TAG, "BLE disconnected during OTA, aborting");
         ota_cleanup();
     }
@@ -382,4 +407,9 @@ void ble_ota_on_disconnect(void)
 bool ble_ota_is_in_progress(void)
 {
     return s_ota_in_progress;
+}
+
+uint16_t ble_ota_conn_handle(void)
+{
+    return s_ota_in_progress ? s_ota_conn : BLE_HS_CONN_HANDLE_NONE;
 }
