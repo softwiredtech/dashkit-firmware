@@ -1,6 +1,7 @@
 #include "ble_server.h"
 #include "ble_ota.h"
 #include "ble_appchan.h"
+#include "ble_conn_params.h"
 #include "bthome.h"
 #include "can_filter.h"
 #include "can_manager.h"
@@ -86,6 +87,8 @@ typedef struct {
     uint32_t last_ping_s;      // seconds: 32-bit access is atomic on Xtensa
     uint32_t connected_s;
     uint32_t sub_seq;          // global order of the last subscribe, 0 = never
+    uint32_t itvl_ask_s;       // when we last asked for 15 ms
+    uint8_t  itvl_tries;       // asks since the link was last <= 15 ms
 } conn_slot_t;
 
 static conn_slot_t s_conns[MAX_CONNS];
@@ -211,6 +214,15 @@ static void slot_open(conn_slot_t *slot, uint16_t handle)
     slot->last_ping_s = 0;
     slot->connected_s = now_s();
     slot->sub_seq = 0;
+    slot->itvl_ask_s = 0;
+    slot->itvl_tries = 0;
+}
+
+// Last 2 bytes of the peer's identity address, so logs map handles to phones without the full address.
+static uint16_t peer_tag(uint16_t handle)
+{
+    struct ble_gap_conn_desc d;
+    return ble_gap_conn_find(handle, &d) == 0 ? (uint16_t)(d.peer_id_addr.val[1] << 8 | d.peer_id_addr.val[0]) : 0;
 }
 
 static int conn_count(void)
@@ -256,7 +268,8 @@ static void conn_check_cb(void *arg)
         }
         // No live connection for this handle (a terminate that never produced a
         // DISCONNECT): free the slot or a full table keeps advertising off.
-        if (ble_gap_conn_find(s->handle, NULL) != 0) {
+        struct ble_gap_conn_desc cd;
+        if (ble_gap_conn_find(s->handle, &cd) != 0) {
             ESP_LOGW(TAG, "Reaped stale slot %d (handle=%d)", i, s->handle);
             bool was_active = (s->handle == s_active_handle);
             s->handle = BLE_HS_CONN_HANDLE_NONE;
@@ -269,6 +282,26 @@ static void conn_check_cb(void *arg)
                 start_advertising();
             }
             continue;
+        }
+        if (cd.conn_itvl <= BLE_FAST_ITVL) {
+            s->itvl_tries = 0;
+        } else if (s->subscribed && s->encrypted && s->handle == s_active_handle) {
+            // SUBSCRIBE may have set itvl_ask_s after t was read: treat that as just asked.
+            uint32_t asked = s->itvl_ask_s;
+            if (ble_conn_should_reask(cd.conn_itvl, s->itvl_tries, asked > t ? 0 : t - asked)) {
+                // Exactly 15 ms: offered 15-30 ms, iOS picks 30.
+                struct ble_gap_upd_params p = {
+                    .itvl_min = BLE_FAST_ITVL,
+                    .itvl_max = BLE_FAST_ITVL,
+                    .latency = 0,
+                    .supervision_timeout = 400,  // 10 ms units: 4 s
+                };
+                s->itvl_ask_s = t;
+                int rc = ble_gap_update_params(s->handle, &p);
+                // A refused ask (e.g. one pending) is not a try; capped so the count can't wrap.
+                if (rc == 0 && s->itvl_tries < BLE_REASK_MAX_TRIES) s->itvl_tries++;
+                ESP_LOGI(TAG, "Connection %d: asked for a 15 ms interval: rc=%d", s->handle, rc);
+            }
         }
         if (!s->encrypted && t - s->connected_s > SEC_TIMEOUT_S) {
             ESP_LOGW(TAG, "No encryption within %d s; dropping handle %d",
@@ -350,9 +383,14 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
             }
             slot_open(slot, ch);
         }
-        ESP_LOGI(TAG, "Connected (handle=%d, peer_bonded=%d, enc=%d, sub=%d, bonds=%d, conns=%d/%d)",
-                 slot->handle, slot->peer_was_bonded, slot->encrypted,
+        ESP_LOGI(TAG, "Connected (handle=%d, peer ..%04X, peer_bonded=%d, enc=%d, sub=%d, bonds=%d, conns=%d/%d)",
+                 slot->handle, peer_tag(ch), slot->peer_was_bonded, slot->encrypted,
                  slot->subscribed, bond_count(), conn_count(), MAX_CONNS);
+        // Encrypt a bonded phone now, not at its first CCCD write.
+        if (slot->peer_was_bonded && !slot->encrypted) {
+            int src = ble_gap_security_initiate(ch);
+            if (src != 0 && src != BLE_HS_EALREADY) ESP_LOGW(TAG, "Security request (handle=%d): rc=%d", ch, src);
+        }
         ble_att_set_preferred_mtu(512);
         // Let the phone initiate MTU exchange so it can sequence discovery.
         // ble_gattc_exchange_mtu(slot->handle, NULL, NULL);
@@ -390,6 +428,16 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "MTU updated: %d", event->mtu.value);
         break;
 
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        struct ble_gap_conn_desc desc;
+        uint16_t h = event->conn_update.conn_handle;
+        if (ble_gap_conn_find(h, &desc) != 0) break;
+        ESP_LOGI(TAG, "Interval %d.%02d ms, latency %d, timeout %d ms (handle=%d, status=%d)",
+                 desc.conn_itvl * 125 / 100, desc.conn_itvl * 125 % 100, desc.conn_latency,
+                 desc.supervision_timeout * 10, h, event->conn_update.status);
+        break;
+    }
+
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == s_chr_val_handle) {
             conn_slot_t *slot = slot_by_handle(event->subscribe.conn_handle);
@@ -397,6 +445,9 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
                 slot->subscribed = event->subscribe.cur_notify;
                 if (slot->subscribed) {
                     slot->sub_seq = ++s_sub_seq_counter;
+                    // Asking now would override Android HIGH (11.25-15 ms); conn_check_cb asks if still above 15 ms.
+                    slot->itvl_tries = 0;
+                    slot->itvl_ask_s = now_s();
                 }
                 ESP_LOGI(TAG, "Notifications %s (handle=%d)",
                          slot->subscribed ? "enabled" : "disabled",
@@ -441,8 +492,8 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_ENC_CHANGE: {
         uint16_t ch = event->enc_change.conn_handle;
-        ESP_LOGI(TAG, "Encryption change: status=%d (handle=%d)",
-                 event->enc_change.status, ch);
+        ESP_LOGI(TAG, "Encryption change: status=%d (handle=%d, peer ..%04X)",
+                 event->enc_change.status, ch, peer_tag(ch));
         if (event->enc_change.status != 0) {
             // Encryption/pairing failed (e.g. a phone holding a stale bond we no
             // longer have, or a pairing we refused). Drop only this link — never
