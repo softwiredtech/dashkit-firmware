@@ -244,10 +244,21 @@ static void update_active(void)
     }
 }
 
-// Drops links that never encrypted and links whose app stopped pinging.
-static void conn_check_cb(void *arg)
+// Connection and pairing state is owned by the NimBLE host task; other tasks post here.
+static struct ble_npl_event s_conn_check_ev;
+static struct ble_npl_event s_pairing_timeout_ev;
+static struct ble_npl_event s_enter_pairing_ev;
+
+// Also the esp_timer callback; arg is the event. A queued event is not re-added.
+static void post_to_host(void *ev)
 {
-    (void)arg;
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), ev);
+}
+
+// Drops links that never encrypted and links whose app stopped pinging.
+static void conn_check(struct ble_npl_event *ev)
+{
+    (void)ev;
     uint32_t t = now_s();
     for (int i = 0; i < MAX_CONNS; i++) {
         conn_slot_t *s = &s_conns[i];
@@ -291,10 +302,13 @@ static void conn_check_cb(void *arg)
     }
 }
 
-// Timer fires when a pairing window elapses without a new device pairing.
-static void pairing_timer_cb(void *arg)
+// Posted by the pairing timer when a window elapses without a new device pairing.
+static void pairing_timeout(struct ble_npl_event *ev)
 {
-    (void)arg;
+    (void)ev;
+    if (esp_timer_is_active(s_pairing_timer)) {
+        return;  // stale: a new window opened while this was queued
+    }
     // Stay pairable only if there are still no bonds (first-time setup).
     s_pairing_mode = (bond_count() == 0);
     ESP_LOGI(TAG, "Pairing window elapsed (pairing_mode=%d)", s_pairing_mode);
@@ -304,7 +318,8 @@ static void open_pairing_window(void)
 {
     if (!s_pairing_timer) {
         const esp_timer_create_args_t args = {
-            .callback = pairing_timer_cb,
+            .callback = post_to_host,
+            .arg = &s_pairing_timeout_ev,
             .name = "pair_win",
         };
         esp_timer_create(&args, &s_pairing_timer);
@@ -553,8 +568,9 @@ static void start_advertising(void)
     }
 }
 
-void ble_server_enter_pairing_mode(void)
+static void enter_pairing_mode(struct ble_npl_event *ev)
 {
+    (void)ev;
     open_pairing_window();
     // A free slot serves the new device; only when full drop a non-active link.
     if (conn_count() >= MAX_CONNS) {
@@ -570,6 +586,11 @@ void ble_server_enter_pairing_mode(void)
         }
     }
     start_advertising();
+}
+
+void ble_server_enter_pairing_mode(void)
+{
+    post_to_host(&s_enter_pairing_ev);
 }
 
 void ble_server_factory_reset(void)
@@ -844,19 +865,24 @@ esp_err_t ble_server_init(void)
         s_conns[i].handle = BLE_HS_CONN_HANDLE_NONE;
     }
 
-    const esp_timer_create_args_t conn_check_args = {
-        .callback = conn_check_cb,
-        .name = "ble_conn_check",
-    };
-    esp_timer_create(&conn_check_args, &s_conn_check_timer);
-    esp_timer_start_periodic(s_conn_check_timer,
-                             (uint64_t)CONN_CHECK_S * 1000000ULL);
-
     rc = nimble_port_init();
     if (rc != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed: %d", rc);
         return ESP_FAIL;
     }
+    ble_npl_event_init(&s_conn_check_ev, conn_check, NULL);
+    ble_npl_event_init(&s_pairing_timeout_ev, pairing_timeout, NULL);
+    ble_npl_event_init(&s_enter_pairing_ev, enter_pairing_mode, NULL);
+
+    // After the events exist: the timer posts to the host queue.
+    const esp_timer_create_args_t conn_check_args = {
+        .callback = post_to_host,
+        .arg = &s_conn_check_ev,
+        .name = "ble_conn_check",
+    };
+    esp_timer_create(&conn_check_args, &s_conn_check_timer);
+    esp_timer_start_periodic(s_conn_check_timer,
+                             (uint64_t)CONN_CHECK_S * 1000000ULL);
 
     // Configure NimBLE host
     ble_hs_cfg.reset_cb = on_reset;
