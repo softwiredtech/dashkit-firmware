@@ -5,12 +5,14 @@
 #include "can_filter.h"
 #include "can_manager.h"
 #include "can_interface.h"
+#include "ble_stream.h"
 #include "vehicle_control.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "nvs_flash.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -71,10 +73,16 @@ static const ble_uuid128_t s_version_uuid = BLE_UUID128_INIT(
     0xE0, 0xB1, 0x00, 0xCA, 0x05, 0x00, 0xDA, 0xCA
 );
 
-// Up to MAX_CONNS phones may hold a connection so a stale link can't lock out
-// a working phone. Only the "active" one — the last to subscribe to the CAN
-// characteristic — gets the CAN stream and may send commands.
+// Up to MAX_CONNS devices, each with its own CAN filter; one more connection is the Tesla client's.
+#ifdef CONFIG_DASHKIT_TESLA_BLE
+#define MAX_CONNS (CONFIG_BT_NIMBLE_MAX_CONNECTIONS - 1)
+#else
 #define MAX_CONNS CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+#endif
+#if MAX_CONNS < 2
+#error "CONFIG_BT_NIMBLE_MAX_CONNECTIONS must leave room for two phones (plus the Tesla client)"
+#endif
+_Static_assert(MAX_CONNS <= CAN_FILTER_SLOTS, "one CAN filter slot per connection");
 
 typedef struct {
     uint16_t handle;           // BLE_HS_CONN_HANDLE_NONE = slot free
@@ -85,13 +93,32 @@ typedef struct {
     bool     pending_connect;  // opened by PAIRING_COMPLETE before CONNECT
     uint32_t last_ping_s;      // seconds: 32-bit access is atomic on Xtensa
     uint32_t connected_s;
-    uint32_t sub_seq;          // global order of the last subscribe, 0 = never
+    uint32_t sub_seq;          // order of the last subscribe, 0 = never
+    uint32_t claim_seq;        // order of the last 0x4F 00, so a resubscribe does not take control
+    bool     read_only;        // 0x4F 01; reset on reconnect
+    bool     claimed;          // 0x4F 00; reset on reconnect
 } conn_slot_t;
 
 static conn_slot_t s_conns[MAX_CONNS];
 static uint32_t    s_sub_seq_counter = 0;
 static volatile uint16_t s_active_handle = BLE_HS_CONN_HANDLE_NONE;
+// CAN stream receivers, primary first. Rebuilt on the host and timer tasks, read by the CAN task.
+static ble_receiver_t s_recv[MAX_CONNS];
+static uint8_t        s_recv_n;
+static portMUX_TYPE   s_recv_mux = portMUX_INITIALIZER_UNLOCKED;
+
+// Per-device notify pool: at most STREAM_PKTS in flight per device, a slow device drops its own packets.
+// Each notify in flight also holds STREAM_MSYS_PER_NOTIFY msys_1 block (ble_stream.h); sdkconfig.defaults sizes
+// msys_1 for 2 devices plus the reserve.
+#define STREAM_PKTS     3                                         // packets per device in flight
+#define STREAM_LEADING  16                                        // room for the ATT, L2CAP and HCI headers
+#define STREAM_BLOCK    (sizeof(struct os_mbuf) + sizeof(struct os_mbuf_pkthdr) + STREAM_LEADING + 512)
+static os_membuf_t         s_stream_mem[MAX_CONNS][OS_MEMPOOL_SIZE(STREAM_PKTS, STREAM_BLOCK)];
+static struct os_mempool   s_stream_mp[MAX_CONNS];
+static struct os_mbuf_pool s_stream_pool[MAX_CONNS];
 static uint16_t s_chr_val_handle;
+// The msys pool NimBLE's ATT packets come from (msys_1), found at init from one such packet.
+static struct os_mempool *s_att_mp;
 
 // A connection that has not established encryption within this time is dropped,
 // so an unknown device cannot squat on a connection slot.
@@ -211,6 +238,20 @@ static void slot_open(conn_slot_t *slot, uint16_t handle)
     slot->last_ping_s = 0;
     slot->connected_s = now_s();
     slot->sub_seq = 0;
+    slot->claim_seq = 0;
+    slot->read_only = false;
+    slot->claimed = false;
+    can_filter_open((uint8_t)(slot - s_conns));
+}
+
+static void slot_close(conn_slot_t *slot)
+{
+    slot->handle = BLE_HS_CONN_HANDLE_NONE;
+    slot->encrypted = false;
+    slot->subscribed = false;
+    slot->peer_was_bonded = false;
+    slot->ping_seen = false;
+    can_filter_close((uint8_t)(slot - s_conns));
 }
 
 static int conn_count(void)
@@ -224,20 +265,30 @@ static int conn_count(void)
     return n;
 }
 
-// Active = the encrypted, subscribed link that subscribed most recently.
+// Rebuilds the receivers (primary first) and the active connection.
 static void update_active(void)
 {
-    conn_slot_t *best = NULL;
+    ble_stream_cand_t cand[MAX_CONNS];
     for (int i = 0; i < MAX_CONNS; i++) {
-        conn_slot_t *s = &s_conns[i];
-        if (s->handle == BLE_HS_CONN_HANDLE_NONE || !s->encrypted || !s->subscribed) {
-            continue;
-        }
-        if (!best || s->sub_seq > best->sub_seq) {
-            best = s;
-        }
+        const conn_slot_t *s = &s_conns[i];
+        cand[i] = (ble_stream_cand_t){
+            s->handle != BLE_HS_CONN_HANDLE_NONE && s->encrypted && s->subscribed, !s->read_only, s->sub_seq, s->claimed, s->claim_seq };
     }
-    uint16_t new_active = best ? best->handle : BLE_HS_CONN_HANDLE_NONE;
+    int p = ble_stream_pick_primary(cand, MAX_CONNS);
+
+    ble_receiver_t recv[MAX_CONNS];
+    uint8_t n = 0;
+    if (p >= 0) recv[n++] = (ble_receiver_t){ s_conns[p].handle, (uint8_t)p, true };
+    for (int i = 0; i < MAX_CONNS; i++) {
+        if (i == p || !cand[i].receiver) continue;
+        recv[n++] = (ble_receiver_t){ s_conns[i].handle, (uint8_t)i, false };
+    }
+    taskENTER_CRITICAL(&s_recv_mux);
+    memcpy(s_recv, recv, n * sizeof(recv[0]));
+    s_recv_n = n;
+    taskEXIT_CRITICAL(&s_recv_mux);
+
+    uint16_t new_active = (p >= 0 && !s_conns[p].read_only) ? s_conns[p].handle : BLE_HS_CONN_HANDLE_NONE;
     if (new_active != s_active_handle) {
         ESP_LOGI(TAG, "Active connection: %d -> %d", s_active_handle, new_active);
         s_active_handle = new_active;
@@ -249,6 +300,7 @@ static void conn_check_cb(void *arg)
 {
     (void)arg;
     uint32_t t = now_s();
+    ble_ota_check_idle();
     for (int i = 0; i < MAX_CONNS; i++) {
         conn_slot_t *s = &s_conns[i];
         if (s->handle == BLE_HS_CONN_HANDLE_NONE) {
@@ -258,12 +310,8 @@ static void conn_check_cb(void *arg)
         // DISCONNECT): free the slot or a full table keeps advertising off.
         if (ble_gap_conn_find(s->handle, NULL) != 0) {
             ESP_LOGW(TAG, "Reaped stale slot %d (handle=%d)", i, s->handle);
-            bool was_active = (s->handle == s_active_handle);
-            s->handle = BLE_HS_CONN_HANDLE_NONE;
-            if (was_active) {
-                // OTA is only ever driven by the active phone.
-                ble_ota_on_disconnect();
-            }
+            ble_ota_on_disconnect(s->handle);
+            slot_close(s);
             update_active();
             if (ble_hs_synced()) {
                 start_advertising();
@@ -277,9 +325,10 @@ static void conn_check_cb(void *arg)
             continue;
         }
         // App pings can lose the one-GATT-op-at-a-time race against OTA chunk
-        // writes; never cull the updating phone mid-transfer. Refreshing the
-        // ping clock also grants a fresh window after an aborted OTA.
-        if (s->handle == s_active_handle && ble_ota_is_in_progress()) {
+        // writes: spare the updating phone while its data still arrives
+        // (ble_ota_check_idle ends a stalled update). Refreshing the ping
+        // clock also grants a fresh window after an aborted OTA.
+        if (s->handle == ble_ota_conn()) {
             s->last_ping_s = t;
             continue;
         }
@@ -364,23 +413,11 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT: {
         ESP_LOGI(TAG, "Disconnected (handle=%d, reason=0x%x)",
                  event->disconnect.conn.conn_handle, event->disconnect.reason);
+        ble_ota_on_disconnect(event->disconnect.conn.conn_handle);
         conn_slot_t *slot = slot_by_handle(event->disconnect.conn.conn_handle);
         if (slot) {
-            bool was_active = (slot->handle == s_active_handle);
-            slot->handle = BLE_HS_CONN_HANDLE_NONE;
-            slot->encrypted = false;
-            slot->subscribed = false;
-            slot->peer_was_bonded = false;
-            slot->ping_seen = false;
-            if (was_active) {
-                // OTA is only ever driven by the active phone.
-                ble_ota_on_disconnect();
-            }
+            slot_close(slot);
             update_active();
-            if (conn_count() == 0) {
-                // Reset the CAN filter to its default (the used_messages.txt ids) for the next client.
-                can_filter_set(NULL, 0);
-            }
         }
         start_advertising();
         break;
@@ -628,9 +665,10 @@ static int gatt_filter_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_UNLIKELY;
     }
 
-    // The filter is shared by every link; only the active one may change it.
-    if (conn_handle != s_active_handle) {
-        ESP_LOGW(TAG, "Filter write from non-active handle %d rejected", conn_handle);
+    // Each device sets its own filter, read-only ones too.
+    conn_slot_t *slot = slot_by_handle(conn_handle);
+    if (!slot || !slot->encrypted) {
+        ESP_LOGW(TAG, "Filter write from unencrypted handle %d rejected", conn_handle);
         return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     }
 
@@ -649,8 +687,8 @@ static int gatt_filter_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_UNLIKELY;
     }
 
-    ESP_LOGI(TAG, "CAN filter write received (%u bytes)", out_len);
-    esp_err_t err = can_filter_set(buf, out_len);
+    ESP_LOGI(TAG, "CAN filter write received (%u bytes, handle=%d)", out_len, conn_handle);
+    esp_err_t err = can_filter_set((uint8_t)(slot - s_conns), buf, out_len);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "can_filter_set failed: %s", esp_err_to_name(err));
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -725,6 +763,26 @@ static int gatt_control_access(uint16_t conn_handle, uint16_t attr_handle,
             slot->last_ping_s = now_s();
             slot->ping_seen = true;
         }
+        return 0;
+    }
+
+    // Per connection, never queued: 1 = read-only, 0 = claim control.
+    if (opcode == VC_CMD_BLE_READ_ONLY) {
+        conn_slot_t *slot = slot_by_handle(conn_handle);
+        if (value > 1) {
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        if (!slot || !slot->encrypted) {
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
+        }
+        slot->read_only = value != 0;
+        slot->claimed = value == 0;
+        if (slot->claimed) {
+            // The latest claim wins.
+            slot->claim_seq = ++s_sub_seq_counter;
+        }
+        ESP_LOGI(TAG, "Connection %d: read_only=%d claimed=%d", conn_handle, slot->read_only, slot->claimed);
+        update_active();
         return 0;
     }
 
@@ -857,6 +915,13 @@ esp_err_t ble_server_init(void)
         ESP_LOGE(TAG, "nimble_port_init failed: %d", rc);
         return ESP_FAIL;
     }
+    for (int i = 0; i < MAX_CONNS; i++) {
+        if (os_mempool_init(&s_stream_mp[i], STREAM_PKTS, STREAM_BLOCK, s_stream_mem[i], "can_stream") != 0 ||
+            os_mbuf_pool_init(&s_stream_pool[i], &s_stream_mp[i], STREAM_BLOCK, STREAM_PKTS) != 0) {
+            ESP_LOGE(TAG, "CAN stream pool %d: init failed", i);
+            return ESP_FAIL;
+        }
+    }
 
     // Configure NimBLE host
     ble_hs_cfg.reset_cb = on_reset;
@@ -902,7 +967,19 @@ esp_err_t ble_server_init(void)
     // Set device name
     ble_svc_gap_device_name_set(DEVICE_NAME);
 
-    ESP_LOGI(TAG, "BLE GATT server initialized");
+    struct os_mbuf *probe = ble_hs_mbuf_att_pkt();  // same pool as ble_att_cmd_get (os_msys_get_pkthdr(0, 0))
+    if (probe) {
+        s_att_mp = probe->om_omp->omp_pool;
+        os_mbuf_free_chain(probe);
+        int need = 2 * STREAM_PKTS * STREAM_MSYS_PER_NOTIFY + STREAM_MSYS_RESERVE;
+        int have = s_att_mp->mp_num_blocks;
+        if (have < need) {
+            ESP_LOGW(TAG, "msys_1 has %d blocks, 2 streaming phones need %d: stale sdkconfig?", have, need);
+        }
+        ESP_LOGI(TAG, "BLE GATT server initialized (msys_1 %d blocks of %d B)", have, (int)s_att_mp->mp_block_size);
+    } else {
+        ESP_LOGW(TAG, "BLE GATT server initialized; no msys block, stream msys guard off");
+    }
     return ESP_OK;
 }
 
@@ -912,22 +989,56 @@ esp_err_t ble_server_start(void)
     return ESP_OK;
 }
 
-esp_err_t ble_server_notify(const uint8_t *data, size_t len)
+size_t ble_server_receivers(ble_receiver_t *out, size_t max)
+{
+    // Pause CAN notifications during OTA to avoid BLE congestion
+    if (ble_ota_is_in_progress()) {
+        return 0;
+    }
+    taskENTER_CRITICAL(&s_recv_mux);
+    size_t n = s_recv_n < max ? s_recv_n : max;
+    memcpy(out, s_recv, n * sizeof(out[0]));
+    taskEXIT_CRITICAL(&s_recv_mux);
+    return n;
+}
+
+size_t ble_server_payload(uint16_t conn)
+{
+    uint16_t mtu = ble_att_mtu(conn);  // 0 if the link is gone
+    // Hold CAN back until this device has exchanged the MTU.
+    return mtu > BLE_ATT_MTU_DFLT ? mtu - 3 : 0;
+}
+
+bool ble_server_can_write(uint16_t conn)
+{
+    const conn_slot_t *slot = slot_by_handle(conn);
+    return slot && slot->encrypted && !slot->read_only;
+}
+
+esp_err_t ble_server_notify_to(const ble_receiver_t *r, const uint8_t *data, size_t len)
 {
     // Pause CAN notifications during OTA to avoid BLE congestion
     if (ble_ota_is_in_progress()) {
         return ESP_ERR_INVALID_STATE;
     }
-
-    uint16_t conn = s_active_handle;  // snapshot: host task may change it
-    if (conn == BLE_HS_CONN_HANDLE_NONE) {
-        return ESP_ERR_INVALID_STATE;
+    if (r->slot >= MAX_CONNS || len > 512) {
+        return ESP_ERR_INVALID_ARG;
     }
 
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
+    bool in_flight = s_stream_mp[r->slot].mp_num_free < STREAM_PKTS;
+    if (s_att_mp && !ble_stream_msys_ok(s_att_mp->mp_num_free, in_flight)) {
+        return ESP_ERR_NO_MEM;  // leave msys_1 for ATT responses (another phone's discovery)
+    }
+    struct os_mbuf *om = os_mbuf_get_pkthdr(&s_stream_pool[r->slot], 0);
     if (!om) {
+        return ESP_ERR_NO_MEM;  // this device's pool is full
+    }
+    om->om_data += STREAM_LEADING;
+    if (os_mbuf_append(om, data, len) != 0) {
+        os_mbuf_free_chain(om);
         return ESP_ERR_NO_MEM;
     }
+    uint16_t conn = r->conn;
     int rc = ble_gatts_notify_custom(conn, s_chr_val_handle, om);
     if (rc != 0) {
         ESP_LOGW(TAG, "Notify failed (handle=%d): %d", conn, rc);
@@ -941,18 +1052,7 @@ bool ble_server_is_connected(void)
     return s_active_handle != BLE_HS_CONN_HANDLE_NONE;
 }
 
-size_t ble_server_notify_max(void)
-{
-    uint16_t conn = s_active_handle;
-    if (conn == BLE_HS_CONN_HANDLE_NONE) {
-        return 0;
-    }
-    uint16_t mtu = ble_att_mtu(conn);  // 0 if the link is gone
-    // Hold CAN back until the phone has exchanged the MTU.
-    return mtu > BLE_ATT_MTU_DFLT ? mtu - 3 : 0;
-}
-
-// The active connection: OTA status notifications target it.
+// The active connection: app-channel status notifications target it.
 uint16_t ble_server_get_conn_handle(void)
 {
     return s_active_handle;
