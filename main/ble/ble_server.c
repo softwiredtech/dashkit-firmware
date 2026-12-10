@@ -71,6 +71,20 @@ static const ble_uuid128_t s_version_uuid = BLE_UUID128_INIT(
     0xE0, 0xB1, 0x00, 0xCA, 0x05, 0x00, 0xDA, 0xCA
 );
 
+// Build id service CADA0400-CA00-B1E0-B0D6-C000AA0100A1, char CADA0401-…: first BUILD_ID_LEN bytes of the ELF
+// SHA-256, a change detector for the app's GATT cache. Plain read: the app reads it before encryption. Registered
+// last so the existing services' handles stay put.
+#define BUILD_ID_LEN 8
+static const ble_uuid128_t s_build_svc_uuid = BLE_UUID128_INIT(
+    0xA1, 0x00, 0x01, 0xAA, 0x00, 0xC0, 0xD6, 0xB0,
+    0xE0, 0xB1, 0x00, 0xCA, 0x00, 0x04, 0xDA, 0xCA
+);
+
+static const ble_uuid128_t s_build_chr_uuid = BLE_UUID128_INIT(
+    0xA1, 0x00, 0x01, 0xAA, 0x00, 0xC0, 0xD6, 0xB0,
+    0xE0, 0xB1, 0x00, 0xCA, 0x01, 0x04, 0xDA, 0xCA
+);
+
 // Up to MAX_CONNS phones may hold a connection so a stale link can't lock out
 // a working phone. Only the "active" one — the last to subscribe to the CAN
 // characteristic — gets the CAN stream and may send commands.
@@ -787,8 +801,37 @@ static const struct ble_gatt_svc_def s_can_svc_def[] = {
     { 0 },
 };
 
-// Combined GATT services: CAN + OTA + app-channel + terminator
-static struct ble_gatt_svc_def s_gatt_svcs[4];
+static int gatt_build_access(uint16_t conn_handle, uint16_t attr_handle,
+                             struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    const esp_app_desc_t *app = esp_app_get_description();
+    return os_mbuf_append(ctxt->om, app->app_elf_sha256, BUILD_ID_LEN) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static const struct ble_gatt_svc_def s_build_svc_def[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &s_build_svc_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid = &s_build_chr_uuid.u,
+                .access_cb = gatt_build_access,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            { 0 },
+        },
+    },
+    { 0 },
+};
+
+// Combined GATT services: CAN + OTA + app-channel + build id + terminator
+static struct ble_gatt_svc_def s_gatt_svcs[5];
 
 // ---------------------------------------------------------------------------
 // NimBLE host sync callback
@@ -875,13 +918,14 @@ esp_err_t ble_server_init(void)
     // Wire up the NVS-backed key store so bonds survive a reboot.
     ble_store_config_init();
 
-    // Build combined GATT service table: CAN + OTA + app-channel
+    // Build combined GATT service table: CAN + OTA + app-channel + build id
     const struct ble_gatt_svc_def *ota_svc = ble_ota_get_service_def();
     const struct ble_gatt_svc_def *appchan_svc = ble_appchan_get_service_def();
     s_gatt_svcs[0] = s_can_svc_def[0];   // CAN service
     s_gatt_svcs[1] = ota_svc[0];         // OTA service
     s_gatt_svcs[2] = appchan_svc[0];     // app-channel (Tesla state/commands)
-    memset(&s_gatt_svcs[3], 0, sizeof(s_gatt_svcs[3]));  // Terminator
+    s_gatt_svcs[3] = s_build_svc_def[0]; // build id (last: no existing handle moves)
+    memset(&s_gatt_svcs[4], 0, sizeof(s_gatt_svcs[4]));  // Terminator
 
     // Register GATT services
     ble_svc_gap_init();
