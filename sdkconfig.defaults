@@ -33,6 +33,13 @@ CONFIG_BT_NIMBLE_MAX_BONDS=8
 # record per subscribed CCCD). 16 removes that ceiling — ~128 B static RAM,
 # ~0.1 KB flash.
 CONFIG_BT_NIMBLE_MAX_CCCDS=16
+# NimBLE's ATT packets (notify headers, ATT responses) come from MSYS_1, the first pool that fits, and grow by
+# chaining MSYS_1 blocks (a 512-byte response takes 3 of 256 B). ACL fragments use NimBLE's own fragment pool. A
+# stream notify holds 1 MSYS_1 block (its header; the payload stays in the stream's own pool): 2 phones x
+# STREAM_PKTS 3 x 1 = 6, plus STREAM_MSYS_RESERVE 12 for ATT / GAP (ble_stream.h), plus 6 spare = 24.
+# 24 x 256 = 6 KB heap, default 12 x 256 = 3 KB. MSYS_2 stays at its default (24 x 320).
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=24
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_SIZE=256
 
 # Controller BLE activity budget. ESP32-S3 sources the C3 controller Kconfig,
 # so BT_CTRL_BLE_MAX_ACT IS available here; it counts connections + scan + sync

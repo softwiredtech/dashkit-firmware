@@ -5,6 +5,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"
+#include "nimble/nimble_port.h"
 #include <string.h>
 
 static const char *TAG = "ble_ota";
@@ -20,6 +21,8 @@ static const char *TAG = "ble_ota";
 
 // Progress notification interval
 #define OTA_PROGRESS_INTERVAL  4096
+// An update with no OTA write for this long is aborted, so a silent phone cannot pause the stream forever.
+#define OTA_IDLE_TIMEOUT_S     30
 
 // OTA BLE UUIDs (CADA01xx series)
 static const ble_uuid128_t s_ota_svc_uuid = BLE_UUID128_INIT(
@@ -49,6 +52,11 @@ static uint32_t s_fw_size = 0;
 static uint32_t s_received = 0;
 static bool s_ota_in_progress = false;
 static uint32_t s_last_progress_notify = 0;
+// The link that wrote the OTA commands: status goes to it, and its disconnect ends the update.
+static uint16_t s_ota_conn = BLE_HS_CONN_HANDLE_NONE;
+static int64_t s_last_write_us = 0;
+static struct ble_npl_event s_idle_ev;  // runs the idle abort on the host task, beside the OTA writes
+static void idle_ev_cb(struct ble_npl_event *ev);
 
 // BLE handles
 static uint16_t s_ota_status_val_handle;
@@ -58,8 +66,7 @@ static uint16_t s_ota_status_val_handle;
 // ---------------------------------------------------------------------------
 static void send_status(uint8_t code, const uint8_t *payload, size_t payload_len)
 {
-    uint16_t conn = ble_server_get_conn_handle();
-    if (conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (s_ota_conn == BLE_HS_CONN_HANDLE_NONE) return;
 
     uint8_t buf[6];
     buf[0] = code;
@@ -71,7 +78,7 @@ static void send_status(uint8_t code, const uint8_t *payload, size_t payload_len
 
     struct os_mbuf *om = ble_hs_mbuf_from_flat(buf, len);
     if (om) {
-        ble_gatts_notify_custom(conn, s_ota_status_val_handle, om);
+        ble_gatts_notify_custom(s_ota_conn, s_ota_status_val_handle, om);
     }
 }
 
@@ -101,6 +108,17 @@ static void ota_cleanup(void)
     s_received = 0;
     s_ota_in_progress = false;
     s_last_progress_notify = 0;
+}
+
+// When no update runs, the writer becomes the status target; during an update only that link may write.
+static bool claim_conn(uint16_t conn)
+{
+    if (s_ota_in_progress && conn != s_ota_conn) {
+        return false;
+    }
+    s_ota_conn = conn;
+    s_last_write_us = esp_timer_get_time();
+    return true;
 }
 
 static void reboot_timer_cb(void *arg)
@@ -157,6 +175,7 @@ static bool handle_begin(const uint8_t *data, uint16_t len)
     s_received = 0;
     s_last_progress_notify = 0;
     s_ota_in_progress = true;
+    s_last_write_us = esp_timer_get_time();  // the partition erase above may have taken a while
 
     ESP_LOGI(TAG, "OTA started: %lu bytes, partition '%s'",
              (unsigned long)s_fw_size, s_update_partition->label);
@@ -247,12 +266,16 @@ static void handle_data(const uint8_t *data, uint16_t len)
 static int ota_ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
 
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+
+    // A read-only device (0x4F 01), or another link while an update runs, may not write here.
+    if (!ble_server_can_write(conn_handle) || !claim_conn(conn_handle)) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     }
 
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
@@ -282,12 +305,16 @@ static int ota_ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
 static int ota_data_access(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle;
     (void)attr_handle;
     (void)arg;
 
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+
+    // A read-only device (0x4F 01), or another link while an update runs, may not write here.
+    if (!ble_server_can_write(conn_handle) || !claim_conn(conn_handle)) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     }
 
     uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
@@ -367,16 +394,48 @@ const struct ble_gatt_svc_def *ble_ota_get_service_def(void)
 esp_err_t ble_ota_init(void)
 {
     s_ota_in_progress = false;
+    ble_npl_event_init(&s_idle_ev, idle_ev_cb, NULL);
     ESP_LOGI(TAG, "BLE OTA module initialized");
     return ESP_OK;
 }
 
-void ble_ota_on_disconnect(void)
+void ble_ota_on_disconnect(uint16_t conn)
 {
+    if (conn != s_ota_conn) {
+        return;
+    }
     if (s_ota_in_progress) {
-        ESP_LOGW(TAG, "BLE disconnected during OTA, aborting");
+        ESP_LOGW(TAG, "OTA link disconnected (handle=%d), aborting", conn);
         ota_cleanup();
     }
+    s_ota_conn = BLE_HS_CONN_HANDLE_NONE;
+}
+
+static bool ota_idle(void)
+{
+    return s_ota_in_progress && esp_timer_get_time() - s_last_write_us > OTA_IDLE_TIMEOUT_S * 1000000LL;
+}
+
+static void idle_ev_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (ota_idle()) {  // again: a write may have come since the timer looked
+        ESP_LOGW(TAG, "No OTA write for %d s (handle=%d), aborting", OTA_IDLE_TIMEOUT_S, s_ota_conn);
+        send_error(0x15);  // data timed out
+        ota_cleanup();
+    }
+}
+
+void ble_ota_check_idle(void)
+{
+    if (ota_idle()) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_idle_ev);
+    }
+}
+
+uint16_t ble_ota_conn(void)
+{
+    return s_ota_in_progress ? s_ota_conn : BLE_HS_CONN_HANDLE_NONE;
 }
 
 bool ble_ota_is_in_progress(void)
