@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Host tests for the CAN path (plain gcc, no ESP-IDF):
 #   test_dbc         the DBC signal engine
+#   test_ap_reengage the Autosteer re-engage state machine and tick
 #   test_can_stream  the MCP251xFD receive/transmit core against a model of the chip
 #   test_can_filter  the app CAN filter against the generated manifest tables
 set -euo pipefail
@@ -24,6 +25,21 @@ if "${OUT}/test_dbc" > "${OUT}/test_dbc.log" 2>&1; then
     tail -1 "${OUT}/test_dbc.log"
 else
     cat "${OUT}/test_dbc.log"
+    exit 1
+fi
+
+echo "==> Autosteer re-engage"
+cc -std=gnu11 -Wall -Wextra -Werror "${SAN[@]}" "${INC[@]}" \
+   -I "${REPO_ROOT}/main/automation" -I "${REPO_ROOT}/main/controls" \
+   "${SCRIPT_DIR}/test_ap_reengage.c" \
+   "${REPO_ROOT}/main/automation/ap_reengage.c" \
+   "${REPO_ROOT}/main/can/dbc/dbc.c" \
+   "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
+   -lm -o "${OUT}/test_ap_reengage"
+if "${OUT}/test_ap_reengage" > "${OUT}/test_ap_reengage.log" 2>&1; then
+    tail -1 "${OUT}/test_ap_reengage.log"
+else
+    cat "${OUT}/test_ap_reengage.log"
     exit 1
 fi
 

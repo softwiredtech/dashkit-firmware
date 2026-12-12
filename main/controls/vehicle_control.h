@@ -92,6 +92,10 @@ typedef enum {
     // Not 0x4F: that is the BLE read-only role (upstream PR #87).
     VC_CMD_SIGNAL_OFF_ENABLE = 0x53,
 
+    // --- Re-engage stock Autosteer after a lane change (SCCM_rightStalk 0x229) ---
+    // Config only, persisted in NVS. 0 = off (default), 1 = one down-pull, 2 = two. Not in DASHKIT_status.
+    VC_CMD_AP_REENGAGE = 0x54,
+
     // --- Door unlatch (VCSEC_requests 0x1F9) ---
     // Pops one door latch like the Tesla app's "Unlatch Door": the per-door
     // ClosureRequest = OPEN with reason RKE, held ~800 ms at the car's own

@@ -26,7 +26,7 @@ static const char *TAG = "ac_swing";
 #define X_MAX_RAW     200
 #define SWEEP_MS      8000   // full intensity, one direction
 #define INJECT_MS     2      // ours goes out within 2 ms of the car's frame
-#define BASE_STALE_US (5 * 1000 * 1000)
+#define BASE_STALE_US (1000 * 1000)   // two periods: mux-0 vent frame every 500 ms (recorded 99th percentile 0.64 s)
 #define MAX_ON_US     (30LL * 60 * 1000 * 1000)
 
 #define PRESENCE_MSG  "UI_vehicleControl2"
@@ -36,6 +36,8 @@ static const char *TAG = "ac_swing";
 #define HVAC_POWER    "UI_hvacReqUserPowerState"
 #define HVAC_ID       0x2F3
 #define HVAC_POWER_ON 1
+// UI_vehicleControl2 and UI_hvacRequest come every 500 ms (recorded 99th percentile 0.75 s).
+#define UI_FRESH_MS   1500
 
 #define NVS_NAMESPACE     "ac_swing"
 #define NVS_KEY_SIDE      "side"
@@ -62,7 +64,6 @@ static volatile int64_t s_on_since_us;
 static volatile uint8_t s_side = SIDE_DRIVER;
 static volatile uint8_t s_intensity = INTENSITY_FULL;
 static volatile bool    s_active;
-static int64_t          s_start_us;
 
 static portMUX_TYPE s_base_lock = portMUX_INITIALIZER_UNLOCKED;
 static can_frame_t  s_base;
@@ -139,10 +140,11 @@ static void turn_off(const char *why)
     }
 }
 
+// False also when the frame is older than UI_FRESH_MS (in on_frame it is the frame just received).
 static bool signal_is(const char *msg, const char *sig, int expected)
 {
     double v;
-    return can_get(VENT_BUS, msg, sig, &v, false) == ESP_OK && (int)v == expected;
+    return can_get_fresh(VENT_BUS, msg, sig, UI_FRESH_MS, &v, false) == ESP_OK && (int)v == expected;
 }
 
 static bool base_fresh(void)
@@ -164,9 +166,9 @@ static void toggle(void)
     if (!s_ready) {
         refuse = "not ready";
     } else if (!signal_is(PRESENCE_MSG, PRESENCE_SIG, 1)) {
-        refuse = "driver not present";
+        refuse = "driver not present (or no fresh frame)";
     } else if (!signal_is(HVAC_MSG, HVAC_POWER, HVAC_POWER_ON)) {
-        refuse = "climate off";
+        refuse = "climate off (or no fresh frame)";
     } else if (!base_fresh()) {
         refuse = "no fresh vent frame";
     }
@@ -239,13 +241,10 @@ static uint8_t swing_x(int64_t elapsed_us)
     }
 }
 
-static void set_active(bool active, const char *why, int64_t now)
+static void set_active(bool active, const char *why)
 {
     if (active == s_active) {
         return;
-    }
-    if (active) {
-        s_start_us = now;
     }
     s_active = active;
     ESP_LOGW(TAG, "%s swing (%s)", active ? "START" : "STOP", why);
@@ -279,11 +278,11 @@ static void inject_task(void *arg)
         }
 
         if (why) {
-            set_active(false, why, now);
+            set_active(false, why);
             follow = (can_follow_t){ 0 };
         } else if (can_follow_due(VENT_MSG, &follow)) {
-            set_active(true, "on, live vent frame", now);
-            uint8_t x = swing_x(now - s_start_us);
+            set_active(true, "on, live vent frame");
+            uint8_t x = swing_x(now - s_on_since_us);  // a bus pause does not restart the sweep
             if (s_side != SIDE_PASSENGER) {
                 dbc_pack(f.data, s_vent_sigs[LEFT_X], x);
             }

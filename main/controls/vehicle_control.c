@@ -32,6 +32,16 @@ static const char *TAG = "veh_ctrl";
 #define GEAR_DRIVE    4
 #define EPB_PARK      3   // EPB{L,R}_unitStatus
 
+// Ages of the car's frames the controls act on (recorded 2026-12-10, median / 99th percentile):
+// DI_systemStatus 9 / 50 ms and DI_speed 19 / 71 ms while the drive inverter is awake; EPB{L,R}_internalStatus
+// 100 / 230 ms, also while the drive inverter sleeps; UI_hvacRequest and UI_vehicleControl 500 / 750 ms
+// (whole-bus pauses up to 2.1 s). UI_FRESH_MS is two periods: past that can_follow_due sends on its own
+// cadence, which must not rewrite a stale frame.
+#define DI_FRESH_MS      500
+#define EPB_FRESH_MS     1000
+#define UI_FRESH_MS      1000
+#define INJECT_GIVE_UP_MS 5000  // no car frame for this long: the injector stops
+
 // Door unlatch: VCSEC held OPEN for 8 consecutive 100 ms frames in captures,
 // but it keeps sending its own all-zero 0x1F9 while we inject. Phase-lock to
 // the car: send ours right after each of its frames (so its NONE is overwritten
@@ -77,7 +87,7 @@ typedef struct {
     const char  *sig;
     can_follow_t follow;
     volatile int target;    // -1 = idle
-    volatile int baseline;  // car's value when injection started, -1 = unknown
+    volatile int baseline;  // car's value when injection started
 } injector_t;
 
 static injector_t s_rear_fan   = { "rear fan",   "UI_hvacRequest",    "UI_hvacReqSecondRowState", { 0 }, -1, -1 };
@@ -97,7 +107,8 @@ static bool is_config_opcode(uint8_t opcode)
            opcode == VC_CMD_AC_SWING_TOGGLE ||
            opcode == VC_CMD_AC_SWING_SIDE ||
            opcode == VC_CMD_AC_SWING_INTENSITY ||
-           opcode == VC_CMD_SIGNAL_OFF_ENABLE;
+           opcode == VC_CMD_SIGNAL_OFF_ENABLE ||
+           opcode == VC_CMD_AP_REENGAGE;
 }
 
 static const vc_command_t *find_command(uint8_t opcode)
@@ -174,32 +185,22 @@ static void rear_fan_toggle(void)
         return;
     }
     double cur;
-    int target;
-    if (can_get(VC_BUS, s_rear_fan.msg, s_rear_fan.sig, &cur, false) == ESP_OK) {
-        int s = (int)cur;
-        s_rear_fan.baseline = s;
-        target = (s == REAR_FAN_AUTO || s == REAR_FAN_OFF) ? REAR_FAN_HIGH : REAR_FAN_OFF;
-        ESP_LOGI(TAG, "rear fan: bus=%d, inject %d", s, target);
-    } else {
-        s_rear_fan.baseline = -1;  // unknown: injector captures it on first read
-        target = REAR_FAN_HIGH;  // no live frame yet: default to turning it on
-        ESP_LOGW(TAG, "rear fan: no live frame, inject %d", target);
+    if (can_get_fresh(VC_BUS, s_rear_fan.msg, s_rear_fan.sig, UI_FRESH_MS, &cur, false) != ESP_OK) {
+        ESP_LOGW(TAG, "rear fan: no fresh UI_hvacRequest frame");
+        return;
     }
+    int s = (int)cur;
+    int target = (s == REAR_FAN_AUTO || s == REAR_FAN_OFF) ? REAR_FAN_HIGH : REAR_FAN_OFF;
+    s_rear_fan.baseline = s;
+    ESP_LOGI(TAG, "rear fan: bus=%d, inject %d", s, target);
     s_rear_fan.follow = (can_follow_t){ 0 };
     s_rear_fan.target = target;
 }
 
-// DI_systemStatus and DI_speed arrive at 50-100 Hz while the drive inverter is
-// awake; older than this, the cached gear/speed no longer describes the car.
-#define DI_FRESH_MS 500
-
 static int gear(void)
 {
     double g;
-    if (!can_msg_fresh("DI_systemStatus", DI_FRESH_MS)) {
-        return -1;
-    }
-    return can_get(GEAR_BUS, "DI_systemStatus", "DI_gear", &g, false) == ESP_OK ? (int)g : -1;
+    return can_get_fresh(GEAR_BUS, "DI_systemStatus", "DI_gear", DI_FRESH_MS, &g, false) == ESP_OK ? (int)g : -1;
 }
 
 // Pop one door latch. Builds a zero frame (never the car's live bytes, which
@@ -217,15 +218,14 @@ static void door_unlatch(uint16_t door)
     // With live DI data: refuse in R/N/D or when moving (not "must be P": a
     // parked car's DI goes to standby and stops reporting P). Without fresh DI
     // frames (DI asleep, DashKit restarted while it sleeps, or the chassis bus
-    // gone quiet), fail closed unless both parking-brake calipers report PARK.
+    // gone quiet), fail closed unless both parking-brake calipers report PARK
+    // in a fresh frame.
     double g = -1, kph = -1, l = -1, r = -1;
-    bool di = can_msg_fresh("DI_systemStatus", DI_FRESH_MS)
-           && can_msg_fresh("DI_speed", DI_FRESH_MS)
-           && can_get(GEAR_BUS, "DI_systemStatus", "DI_gear", &g, false) == ESP_OK
-           && can_get(GEAR_BUS, "DI_speed", "DI_vehicleSpeed", &kph, true) == ESP_OK;
+    bool di = can_get_fresh(GEAR_BUS, "DI_systemStatus", "DI_gear", DI_FRESH_MS, &g, false) == ESP_OK
+           && can_get_fresh(GEAR_BUS, "DI_speed", "DI_vehicleSpeed", DI_FRESH_MS, &kph, true) == ESP_OK;
     bool refuse = di ? ((int)g == GEAR_REVERSE || (int)g == GEAR_NEUTRAL || (int)g == GEAR_DRIVE || kph > 0.5)
-                     : !(can_get(VC_BUS, "EPBL_internalStatus", "EPBL_unitStatus", &l, false) == ESP_OK
-                         && can_get(VC_BUS, "EPBR_internalStatus", "EPBR_unitStatus", &r, false) == ESP_OK
+                     : !(can_get_fresh(VC_BUS, "EPBL_internalStatus", "EPBL_unitStatus", EPB_FRESH_MS, &l, false) == ESP_OK
+                         && can_get_fresh(VC_BUS, "EPBR_internalStatus", "EPBR_unitStatus", EPB_FRESH_MS, &r, false) == ESP_OK
                          && (int)l == EPB_PARK && (int)r == EPB_PARK);
     if (refuse) {
         ESP_LOGW(TAG, "door unlatch %u ignored: gear %d, %.1f kph, EPB %d/%d", door, (int)g, kph, (int)l, (int)r);
@@ -276,8 +276,8 @@ static void mirror_dip_toggle(void)
         return;
     }
     double cur;
-    if (can_get(VC_BUS, s_mirror_dip.msg, s_mirror_dip.sig, &cur, false) != ESP_OK) {
-        ESP_LOGW(TAG, "mirror dip: no live UI_vehicleControl frame");
+    if (can_get_fresh(VC_BUS, s_mirror_dip.msg, s_mirror_dip.sig, UI_FRESH_MS, &cur, false) != ESP_OK) {
+        ESP_LOGW(TAG, "mirror dip: no fresh UI_vehicleControl frame");
         return;
     }
     int bus = (int)cur;
@@ -294,26 +294,22 @@ static void mirror_dip_toggle(void)
     ESP_LOGI(TAG, "mirror dip: %d -> %d", effective, target);
 }
 
-static bool injector_externally_changed(injector_t *inj)
-{
-    double cur;
-    if (can_get(VC_BUS, inj->msg, inj->sig, &cur, false) != ESP_OK) {
-        return false;
-    }
-    int v = (int)cur;
-    if (inj->baseline < 0) {
-        inj->baseline = v;
-        return false;
-    }
-    return v != inj->baseline;
-}
-
+// Sends only while the car's frame is younger than UI_FRESH_MS (can_send_live rewrites the cached frame): a
+// bus pause skips ticks, and INJECT_GIVE_UP_MS without a car frame stops the injector.
 static void injector_step(injector_t *inj)
 {
     int target = inj->target;
+    double cur;
     if (target < 0) return;
     if (!can_follow_due(inj->msg, &inj->follow)) return;
-    if (injector_externally_changed(inj)) {
+    if (can_get_fresh(VC_BUS, inj->msg, inj->sig, UI_FRESH_MS, &cur, false) != ESP_OK) {
+        if (!can_msg_fresh(inj->msg, INJECT_GIVE_UP_MS)) {
+            ESP_LOGI(TAG, "%s: no %s frame for %d s, stop injecting", inj->name, inj->msg, INJECT_GIVE_UP_MS / 1000);
+            inj->target = -1;
+        }
+        return;
+    }
+    if ((int)cur != inj->baseline) {
         ESP_LOGI(TAG, "%s: bus changed from baseline %d, stop injecting",
                  inj->name, inj->baseline);
         inj->target = -1;

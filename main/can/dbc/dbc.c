@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 static const char *TAG = "dbc";
@@ -130,16 +131,24 @@ bool can_follow_due(const char *msg, can_follow_t *st)
 }
 
 // Copy the cached frame for message `mi`, or ESP_ERR_NOT_FOUND if none yet.
-static esp_err_t cache_get(dbc_msg_t mi, can_frame_t *out)
+static esp_err_t cache_get_at(dbc_msg_t mi, can_frame_t *out, int64_t *at_us)
 {
     esp_err_t err = ESP_ERR_NOT_FOUND;
     portENTER_CRITICAL(&s_cache_mux);
     if (s_cache_valid[mi]) {
         *out = s_cache[mi];
+        if (at_us) {
+            *at_us = s_cache_us[mi];
+        }
         err = ESP_OK;
     }
     portEXIT_CRITICAL(&s_cache_mux);
     return err;
+}
+
+static esp_err_t cache_get(dbc_msg_t mi, can_frame_t *out)
+{
+    return cache_get_at(mi, out, NULL);
 }
 
 dbc_msg_t dbc_msg(const char *name)
@@ -167,15 +176,35 @@ dbc_sig_t dbc_sig(dbc_msg_t msg, const char *name)
     return DBC_SIG_INVALID;
 }
 
-// Little-endian scatter: bit `start_bit` receives the LSB of value. Overwrites
-// only the signal's bits, so it is safe on a live read-modify-write frame.
+// Motorola bit i: from the MSB walk down the byte, then to bit 7 of the next.
+static int be_bit(int start, int i)
+{
+    int pos = start;
+    for (int k = 0; k < i; k++) {
+        pos = (pos % 8 == 0) ? pos + 15 : pos - 1;
+    }
+    return pos;
+}
+
+static int signal_bit(const dbc_signal_t *s, int i, int *value_bit)
+{
+    if (s->big_endian) {
+        *value_bit = s->length - 1 - i;
+        return be_bit(s->start_bit, i);
+    }
+    *value_bit = i;
+    return s->start_bit + i;
+}
+
+// Little-endian: start_bit is the LSB; Motorola: the MSB. Overwrites only the signal's bits,
+// so it is safe on a live read-modify-write frame.
 void dbc_pack(uint8_t *data, dbc_sig_t sig, int64_t value)
 {
     const dbc_signal_t *s = &g_dbc_signals[sig];
     uint64_t v = (uint64_t)value;
     for (int i = 0; i < s->length; i++) {
-        int bit = s->start_bit + i;
-        if ((v >> i) & 1u) {
+        int src, bit = signal_bit(s, i, &src);
+        if ((v >> src) & 1u) {
             data[bit / 8] |= (uint8_t)(1u << (bit % 8));
         } else {
             data[bit / 8] &= (uint8_t)~(1u << (bit % 8));
@@ -183,15 +212,15 @@ void dbc_pack(uint8_t *data, dbc_sig_t sig, int64_t value)
     }
 }
 
-// Little-endian gather, sign-extended for signed signals.
+// Sign-extended for signed signals.
 int64_t dbc_unpack(const uint8_t *data, dbc_sig_t sig)
 {
     const dbc_signal_t *s = &g_dbc_signals[sig];
     uint64_t v = 0;
     for (int i = 0; i < s->length; i++) {
-        int bit = s->start_bit + i;
+        int dst, bit = signal_bit(s, i, &dst);
         if ((data[bit / 8] >> (bit % 8)) & 1u) {
-            v |= ((uint64_t)1 << i);
+            v |= ((uint64_t)1 << dst);
         }
     }
     if (s->is_signed && s->length < 64 && (v & ((uint64_t)1 << (s->length - 1)))) {
@@ -257,6 +286,21 @@ static void frame_finalize(dbc_msg_t mi, can_frame_t *f)
             }
         }
         f->data[cidx] = sum;
+    } else if (m->checksum_algo == DBC_CKSUM_SCCM_RIGHT && m->checksum_sig >= 0) {
+        // 0x229: idle[counter] ^ gear, and ^ 0xE9 while park is pressed. Not the byte-sum.
+        static const uint8_t idle[16] = {
+            0x46, 0x44, 0x52, 0x6D, 0x43, 0x41, 0xDD, 0xF9,
+            0x4C, 0xA5, 0xF6, 0x8C, 0x49, 0x2F, 0x31, 0x3B,
+        };
+        static const uint8_t gear_xor[8] = { 0x00, 0xE0, 0xEF, 0x0F, 0xF1, 0x00, 0x00, 0x00 };
+        unsigned counter = f->data[1] & 0x0Fu;
+        unsigned gear = (f->data[1] >> 4) & 0x07u;
+        unsigned park = f->data[2] & 0x03u;
+        uint8_t crc = idle[counter] ^ gear_xor[gear];
+        if (park) {
+            crc ^= 0xE9;
+        }
+        f->data[0] = crc;
     }
 }
 
@@ -305,9 +349,9 @@ esp_err_t can_send_live(uint8_t bus, const char *msg, const char *sig, double va
     return send_frame(bus, msg, sig, value, scaling, &f);
 }
 
-esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bool scaling)
+// can_get and can_get_fresh. max_age_ms < 0: any age; 0: three of the message's DBC periods (stale if unknown).
+static esp_err_t get_signal(const char *msg, const char *sig, int32_t max_age_ms, double *out, bool scaling)
 {
-    (void)bus;  // cache slot is keyed by message (which carries its own bus)
     if (!out) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -320,8 +364,15 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
         return ESP_ERR_NOT_FOUND;
     }
     can_frame_t f;
-    if (cache_get(mi, &f) != ESP_OK) {
+    int64_t at = 0;
+    if (cache_get_at(mi, &f, &at) != ESP_OK) {
         return ESP_ERR_NOT_FOUND;
+    }
+    if (max_age_ms >= 0) {
+        int64_t max_us = (max_age_ms ? max_age_ms : 3 * (int64_t)g_dbc_messages[mi].period_ms) * 1000;
+        if (esp_timer_get_time() - at > max_us) {
+            return ESP_ERR_TIMEOUT;
+        }
     }
     const dbc_signal_t *s = &g_dbc_signals[si];
     if (s->mux_sel_sig >= 0) {
@@ -333,6 +384,18 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
     int64_t raw = dbc_unpack(f.data, si);
     *out = scaling ? dbc_raw_to_phys(si, raw) : (double)raw;
     return ESP_OK;
+}
+
+esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bool scaling)
+{
+    (void)bus;  // cache slot is keyed by message (which carries its own bus)
+    return get_signal(msg, sig, -1, out, scaling);
+}
+
+esp_err_t can_get_fresh(uint8_t bus, const char *msg, const char *sig, uint32_t max_age_ms, double *out, bool scaling)
+{
+    (void)bus;
+    return get_signal(msg, sig, max_age_ms > INT32_MAX ? INT32_MAX : (int32_t)max_age_ms, out, scaling);
 }
 
 esp_err_t can_frame_init(const char *msg, can_frame_t *out)

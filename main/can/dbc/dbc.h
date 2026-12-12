@@ -5,7 +5,8 @@
 // (dbc_generated.{c,h}, produced from dbc/bus_1_tesla_vehicle.dbc). This
 // replaces the hand-rolled per-feature pack()/checksum()/hardcoded-id code.
 //
-// All whitelisted signals are little-endian (Intel); see tools/gen_dbc.py.
+// Signals are little-endian (Intel) unless dbc_signal_t.big_endian is set
+// (Motorola: start_bit is the MSB). See tools/gen_dbc.py.
 
 #include "can_interface.h"
 #include "dbc_generated.h"
@@ -32,7 +33,7 @@ void dbc_init(void);
 dbc_msg_t dbc_msg(const char *name);
 dbc_sig_t dbc_sig(dbc_msg_t msg, const char *name);
 
-// Low-level RAW pack/unpack on a data buffer (little-endian / Intel order).
+// Low-level RAW pack/unpack on a data buffer (Intel, or Motorola when big_endian).
 // "Raw" = the integer field as it sits on the wire, BEFORE scale/offset.
 // dbc_pack overwrites only the signal's bits; dbc_unpack sign-extends signed
 // signals. int64 carries any signal width (incl. 32-bit unsigned) and sign.
@@ -62,6 +63,11 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
 // never expires on its own, so checks that gate actions on the car's current
 // state (gear, speed) must not trust a value the bus stopped refreshing.
 bool can_msg_fresh(const char *msg, uint32_t max_age_ms);
+
+// can_get, but only from a frame younger than max_age_ms: ESP_ERR_TIMEOUT if it is older. max_age_ms 0 means three of
+// the message's periods from the DBC table (stale if the period is unknown). One lookup and one cache read, so the
+// value and its age come from the same frame. Use it where an automation acts on the car's current state.
+esp_err_t can_get_fresh(uint8_t bus, const char *msg, const char *sig, uint32_t max_age_ms, double *out, bool scaling);
 
 // ---- Sending beside the car's own frames ----
 // A frame sent at the same moment as the car's frame with the same id collides
