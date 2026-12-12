@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 static const char *TAG = "dbc";
@@ -130,16 +131,24 @@ bool can_follow_due(const char *msg, can_follow_t *st)
 }
 
 // Copy the cached frame for message `mi`, or ESP_ERR_NOT_FOUND if none yet.
-static esp_err_t cache_get(dbc_msg_t mi, can_frame_t *out)
+static esp_err_t cache_get_at(dbc_msg_t mi, can_frame_t *out, int64_t *at_us)
 {
     esp_err_t err = ESP_ERR_NOT_FOUND;
     portENTER_CRITICAL(&s_cache_mux);
     if (s_cache_valid[mi]) {
         *out = s_cache[mi];
+        if (at_us) {
+            *at_us = s_cache_us[mi];
+        }
         err = ESP_OK;
     }
     portEXIT_CRITICAL(&s_cache_mux);
     return err;
+}
+
+static esp_err_t cache_get(dbc_msg_t mi, can_frame_t *out)
+{
+    return cache_get_at(mi, out, NULL);
 }
 
 dbc_msg_t dbc_msg(const char *name)
@@ -305,9 +314,9 @@ esp_err_t can_send_live(uint8_t bus, const char *msg, const char *sig, double va
     return send_frame(bus, msg, sig, value, scaling, &f);
 }
 
-esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bool scaling)
+// can_get and can_get_fresh. max_age_ms < 0: any age; 0: three of the message's DBC periods (stale if unknown).
+static esp_err_t get_signal(const char *msg, const char *sig, int32_t max_age_ms, double *out, bool scaling)
 {
-    (void)bus;  // cache slot is keyed by message (which carries its own bus)
     if (!out) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -320,8 +329,15 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
         return ESP_ERR_NOT_FOUND;
     }
     can_frame_t f;
-    if (cache_get(mi, &f) != ESP_OK) {
+    int64_t at = 0;
+    if (cache_get_at(mi, &f, &at) != ESP_OK) {
         return ESP_ERR_NOT_FOUND;
+    }
+    if (max_age_ms >= 0) {
+        int64_t max_us = (max_age_ms ? max_age_ms : 3 * (int64_t)g_dbc_messages[mi].period_ms) * 1000;
+        if (esp_timer_get_time() - at > max_us) {
+            return ESP_ERR_TIMEOUT;
+        }
     }
     const dbc_signal_t *s = &g_dbc_signals[si];
     if (s->mux_sel_sig >= 0) {
@@ -333,6 +349,18 @@ esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bo
     int64_t raw = dbc_unpack(f.data, si);
     *out = scaling ? dbc_raw_to_phys(si, raw) : (double)raw;
     return ESP_OK;
+}
+
+esp_err_t can_get(uint8_t bus, const char *msg, const char *sig, double *out, bool scaling)
+{
+    (void)bus;  // cache slot is keyed by message (which carries its own bus)
+    return get_signal(msg, sig, -1, out, scaling);
+}
+
+esp_err_t can_get_fresh(uint8_t bus, const char *msg, const char *sig, uint32_t max_age_ms, double *out, bool scaling)
+{
+    (void)bus;
+    return get_signal(msg, sig, max_age_ms > INT32_MAX ? INT32_MAX : (int32_t)max_age_ms, out, scaling);
 }
 
 esp_err_t can_frame_init(const char *msg, can_frame_t *out)

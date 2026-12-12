@@ -25,6 +25,7 @@ static const char *TAG = "sport_kd";
 #define PT_MSG         "UI_powertrainControl"
 #define PT_ID          0x334   // 0x313 before Tesla FW 2026.x
 #define PT_SIG         "UI_pedalMap"
+#define PT_FRESH_MS    1000    // two periods: 0x334 every 500 ms (recorded 99th percentile 0.73 s)
 
 #define MAP_CHILL      0
 #define MAP_SPORT      1
@@ -99,14 +100,9 @@ static void stop_injection(const char *why)
 
 static void start_injection(double pedal_pct)
 {
-    can_frame_t f;
-    if (can_frame_live(PT_BUS, PT_MSG, &f) != ESP_OK) {
-        ESP_LOGW(TAG, "pedal %.0f%% but no live 0x334 frame seen yet -- cannot inject",
-                 pedal_pct);
-        return;
-    }
     double map;
-    if (can_get(PT_BUS, PT_MSG, PT_SIG, &map, false) != ESP_OK) {
+    if (can_get_fresh(PT_BUS, PT_MSG, PT_SIG, PT_FRESH_MS, &map, false) != ESP_OK) {
+        ESP_LOGW(TAG, "pedal %.0f%% but no fresh 0x334 frame -- cannot inject", pedal_pct);
         return;
     }
     if ((int)map == MAP_SPORT) {
@@ -132,6 +128,7 @@ static void sport_kickdown_init(automation_t *self)
              s_threshold_pct, s_threshold_pct - RELEASE_HYST_PCT);
 }
 
+// Runs on each DI_systemStatus frame, so can_get reads that frame.
 static void on_pedal_frame(void)
 {
     double raw, gear;
@@ -219,7 +216,8 @@ static void inject_task(void *arg)
     can_follow_t follow = { 0 };
 
     while (true) {
-        if (s_active && can_follow_due(PT_MSG, &follow)) {
+        // never rewrite a stale frame: wait for the car's next one
+        if (s_active && can_follow_due(PT_MSG, &follow) && can_msg_fresh(PT_MSG, PT_FRESH_MS)) {
             can_frame_t f;
             if (can_frame_live(PT_BUS, PT_MSG, &f) != ESP_OK) {
                 stop_injection("live frame lost");

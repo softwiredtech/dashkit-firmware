@@ -817,6 +817,20 @@ void tesla_ble_request_disconnect(void)
     case ST_CONNECTING: {
         int rc = ble_gap_conn_cancel();
         ESP_LOGI(TAG, "central connect cancel requested rc=%d", rc);
+        // The cancel is asynchronous: a connect that wins the race would still find ST_CONNECTING and this
+        // generation, and be accepted. Move both on now, without waiting (this runs on the NimBLE host task):
+        // tesla_ble_connect() returns a failure, and a late connect event is terminated as stale.
+        reconcile_transport_after_abort();
+        s_central.generation++;
+        if (s_central.generation == 0) {
+            s_central.generation = 1;
+        }
+        s_central.state = ST_IDLE;
+        s_central.conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        s_central.connect_ok = false;
+        if (s_central.ready_sem != NULL) {
+            xSemaphoreGive(s_central.ready_sem);
+        }
         return;
     }
     default: {
