@@ -107,7 +107,8 @@ static bool is_config_opcode(uint8_t opcode)
            opcode == VC_CMD_AC_SWING_TOGGLE ||
            opcode == VC_CMD_AC_SWING_SIDE ||
            opcode == VC_CMD_AC_SWING_INTENSITY ||
-           opcode == VC_CMD_SIGNAL_OFF_ENABLE;
+           opcode == VC_CMD_SIGNAL_OFF_ENABLE ||
+           opcode == VC_CMD_AP_REENGAGE;
 }
 
 static const vc_command_t *find_command(uint8_t opcode)

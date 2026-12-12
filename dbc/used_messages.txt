@@ -23,6 +23,8 @@
 
 # ---- Firmware-decoded messages (all on the vehicle bus) ----
 SCCM_leftStalk        1 decode 50    # wiper-off: left-stalk wiper button + counter/checksum
+SCCM_rightStalk       1 decode 100   # ap re-engage: down-pull on bus 1. Custom checksum, not byte-sum
+DAS_status_39B        1 decode 500   # ap re-engage: bus 1 DAS status (0x39B): ap, blind spot, hands, lss
 VCLEFT_switchStatus   1 decode   # wiper-off scroll-tick; also app: buckle status
 DAS_bodyControls      1 decode   # wiper-off: DAS_wiperSpeed trigger; signal off in Park: turn signal cancel
 UI_status2            1 decode   # multi-finger: UI_activeTouchPoints
@@ -38,11 +40,12 @@ EPBL_internalStatus   1 decode   # door unlatch: parked check while the drive in
 EPBR_internalStatus   1 decode   # door unlatch: parked check while the drive inverter sleeps
 
 # ---- App-forwarded messages on the chassis bus (bus 0) ----
-SCCM_steeringAngleSensor  0 filter  # app: steering angle
+SCCM_steeringAngleSensor  0 decode  # app: steering angle; ap re-engage: steering rate (bus 0 copy)
 DI_systemStatus           0 decode  # app: gear; mirror dip reads DI_gear
 DI_speed                  0 decode  # app: speed; door unlatch: DI_vehicleSpeed gate
-DAS_status                0 filter  # app: blind spot / speed limit / lane+collision warn
-DAS_status2               0 decode  # app: ADAS state; wiper-off gate reads DAS_lssState
+DAS_status                0 decode  # app: blind spot / speed limit / lane+collision warn; ap re-engage: chassis 0x399 only
+DAS_control               0 decode  # ap re-engage: DAS_accState (bus 0 only)
+DAS_status2               0 decode  # app: ADAS state; wiper-off gate reads DAS_lssState; ap re-engage: DAS_activationFailureStatus
 DAS_road                  0 filter  # app: traffic light color / stop line dist
 
 # ---- App-forwarded messages on the vehicle bus (bus 1) ----
@@ -56,8 +59,11 @@ BMS_bmbMinMax             1 filter  # app: pack temps
 DI_odometerStatus         1 filter  # app: odometer
 VIN_info                  1 filter  # app: VIN assembly (muxed VIN_A/B/C405 by VIN_infoIndex)
 VCSEC_TPMSData           1 filter  # app: tyre pressure + temp per wheel (mux 0-3 per sensor, mux 5 all four)
-VCLEFT_doorStatus         1 filter  # app: front/rear left door latch state
+VCLEFT_doorStatus         1 decode  # app: front/rear left door latch state; ap re-engage: driver door closed
 VCRIGHT_doorStatus        1 filter  # app: front/rear right door + trunk latch state
 VCLEFT_liftgateStatus     1 filter  # app: powered trunk state (mux 0) + position in degrees (mux 1)
 UI_ambientLightingCtrls   1 filter  # app: interior strip RGB / brightness / section mask (0x679)
 VCFRONT_lightingJuniper  1 decode  # high-beam touch: current high-beam control state
+VCFRONT_lighting         1 decode 250  # ap re-engage: VCFRONT_hazardLightRequest. Car sends it about every 250 ms (DBC says 100)
+EPAS3S_sysStatus         0 decode      # ap re-engage: 0x370 on bus 0 (~100 Hz). 0x372 on bus 1 is a different mux
+ESP_status               0 decode      # ap re-engage: stability, ABS, driver brake apply (bus 0 only)

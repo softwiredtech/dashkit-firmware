@@ -267,13 +267,76 @@ int main(void)
     {
         const char *sent[] = { "UI_vehicleControl", "UI_vehicleControl2", "UI_hvacRequest", "UI_chargeRequest",
                                "UI_powertrainControl", "UI_ventPanelControlRequest", "UI_tripPlanning",
-                               "DAS_bodyControls", "VCSEC_requests", "SCCM_leftStalk", "VCLEFT_switchStatus" };
+                               "DAS_bodyControls", "VCSEC_requests", "SCCM_leftStalk", "SCCM_rightStalk",
+                               "VCLEFT_switchStatus" };
         for (size_t i = 0; i < sizeof(sent) / sizeof(sent[0]); i++) {
             dbc_msg_t m = dbc_msg(sent[i]);
             CHECK(m >= 0 && g_dbc_messages[m].period_ms > 0, "%s has a period", sent[i]);
         }
         CHECK(g_dbc_messages[dbc_msg("UI_tripPlanning")].period_ms == 1000, "UI_tripPlanning: 1000 ms from the manifest");
         CHECK(g_dbc_messages[dbc_msg("SCCM_leftStalk")].period_ms == 50, "SCCM_leftStalk: 50 ms from the manifest");
+        CHECK(g_dbc_messages[dbc_msg("SCCM_rightStalk")].period_ms == 100, "SCCM_rightStalk: 100 ms from the manifest");
+    }
+
+    // 13. 0x229 checksum is a lookup; the left stalk stays byte-sum.
+    {
+        CHECK(g_dbc_messages[dbc_msg("SCCM_rightStalk")].checksum_algo == DBC_CKSUM_SCCM_RIGHT,
+              "right stalk checksum is the lookup");
+        CHECK(g_dbc_messages[dbc_msg("SCCM_leftStalk")].checksum_algo == DBC_CKSUM_TESLA_BYTESUM,
+              "left stalk checksum stays byte-sum");
+        // Seed N-1 so the next send emits counter N. The first four rows are real 0x229 frames.
+        struct { unsigned seed, gear; uint8_t b0, b1; } frames[] = {
+            { 15, 3, 0x49, 0x30 },
+            { 1,  3, 0x5D, 0x32 },
+            { 8,  4, 0x54, 0x49 },
+            { 12, 3, 0x20, 0x3D },
+            { 15, 1, 0xA6, 0x10 }, // 0x46 ^ 0xE0, counter 0
+            { 15, 2, 0xA9, 0x20 }, // 0x46 ^ 0xEF, counter 0
+        };
+        for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+            uint8_t live[3] = { 0, (uint8_t)(frames[i].seed & 0x0F), 0 };
+            set_live(0x229, 3, live);
+            dbc_counter_seed_from_bus(1, "SCCM_rightStalk");
+            can_send(1, "SCCM_rightStalk", "SCCM_gearStalkStatus", frames[i].gear, false);
+            CHECK(s_last_sent.dlc == 3 && s_last_sent.data[0] == frames[i].b0 &&
+                  s_last_sent.data[1] == frames[i].b1 && s_last_sent.data[2] == 0,
+                  "right stalk gear %u -> %02X %02X %02X (want %02X %02X 00)",
+                  frames[i].gear, s_last_sent.data[0], s_last_sent.data[1], s_last_sent.data[2],
+                  frames[i].b0, frames[i].b1);
+        }
+        // Park pressed XORs 0xE9. Counter 0, gear idle: 0x46 ^ 0xE9 = 0xAF.
+        {
+            uint8_t live[3] = { 0, 0x0F, 0 };
+            can_frame_t f;
+            set_live(0x229, 3, live);
+            dbc_counter_seed_from_bus(1, "SCCM_rightStalk");
+            CHECK(can_frame_init("SCCM_rightStalk", &f) == ESP_OK, "right stalk frame init");
+            dbc_pack(f.data, sig("SCCM_rightStalk", "SCCM_parkButtonStatus"), 1);
+            CHECK(can_frame_send(1, "SCCM_rightStalk", &f) == ESP_OK, "right stalk park send");
+            CHECK(f.data[0] == 0xAF && f.data[1] == 0x00 && f.data[2] == 0x01,
+                  "park XOR -> %02X %02X %02X (want AF 00 01)", f.data[0], f.data[1], f.data[2]);
+        }
+    }
+
+    // 14. Motorola torsion-bar torque. Bytes match cantools for raw 2050 (0 Nm) and 2300 (2.5 Nm).
+    {
+        dbc_sig_t tq = sig("EPAS3S_sysStatus", "EPAS3S_torsionBarTorque");
+        dbc_sig_t eac = sig("EPAS3S_sysStatus", "EPAS3S_eacStatus");
+        uint8_t d[8];
+        const uint8_t nm0[8] = { 0x00, 0x00, 0x01, 0x00, 0x40, 0x00, 0x00, 0x00 };
+        const uint8_t nm25[8] = { 0x00, 0x00, 0x01, 0x1f, 0x80, 0x00, 0x40, 0x00 };
+        memset(d, 0, sizeof d);
+        dbc_pack(d, tq, 2050);
+        CHECK(memcmp(d, nm0, 8) == 0 && dbc_unpack(d, tq) == 2050 && dbc_raw_to_phys(tq, 2050) == 0.0,
+              "0 Nm torsion bar packs and unpacks");
+        memset(d, 0, sizeof d);
+        dbc_pack(d, tq, 2300);
+        dbc_pack(d, eac, 2);
+        CHECK(memcmp(d, nm25, 8) == 0 && dbc_unpack(d, tq) == 2300 && dbc_unpack(d, eac) == 2,
+              "2.5 Nm sits beside little-endian EAC_ACTIVE");
+        CHECK(g_dbc_signals[tq].big_endian == 1 && g_dbc_signals[eac].big_endian == 0,
+              "torque is Motorola, eac stays Intel");
+        CHECK(dbc_phys_to_raw(tq, 2.5) == 2300, "2.5 Nm raw is 2300");
     }
 
     printf("\n%s\n", g_fail ? "TESTS FAILED" : "ALL TESTS PASSED");

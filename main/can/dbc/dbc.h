@@ -5,7 +5,8 @@
 // (dbc_generated.{c,h}, produced from dbc/bus_1_tesla_vehicle.dbc). This
 // replaces the hand-rolled per-feature pack()/checksum()/hardcoded-id code.
 //
-// All whitelisted signals are little-endian (Intel); see tools/gen_dbc.py.
+// Signals are little-endian (Intel) unless dbc_signal_t.big_endian is set
+// (Motorola: start_bit is the MSB). See tools/gen_dbc.py.
 
 #include "can_interface.h"
 #include "dbc_generated.h"
@@ -32,7 +33,7 @@ void dbc_init(void);
 dbc_msg_t dbc_msg(const char *name);
 dbc_sig_t dbc_sig(dbc_msg_t msg, const char *name);
 
-// Low-level RAW pack/unpack on a data buffer (little-endian / Intel order).
+// Low-level RAW pack/unpack on a data buffer (Intel, or Motorola when big_endian).
 // "Raw" = the integer field as it sits on the wire, BEFORE scale/offset.
 // dbc_pack overwrites only the signal's bits; dbc_unpack sign-extends signed
 // signals. int64 carries any signal width (incl. 32-bit unsigned) and sign.
