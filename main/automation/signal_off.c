@@ -16,6 +16,7 @@ static const char *TAG = "signal_off";
 #define LAMP_BUS     1
 #define GEAR_P       1
 #define LIT_HOLD_US  (1000 * 1000)   // a blinking lamp is dark ~0.35 s at a time
+#define LAMP_FRESH_MS 1500          // lamp status older than this is not trusted
 #define TRIES        3               // cancels, 1 s apart, while the lamp keeps blinking
 #define NVS_NS       "signal_off"
 
@@ -28,7 +29,9 @@ static int64_t s_next_us;
 static void lamp(int side, const char *msg, const char *sig, int64_t now)
 {
     double v;
-    if (can_get(LAMP_BUS, msg, sig, &v, false) == ESP_OK && v == 1.0) s_lit_us[side] = now;
+    // A stale "lit" must not keep the blink hold alive on a quiet bus. Not the DBC period: these frames come on change
+    // (≈0.35 s apart while blinking, ≈1 s otherwise, in a 2026-11-22 recording), not every 100 ms.
+    if (can_get_fresh(LAMP_BUS, msg, sig, LAMP_FRESH_MS, &v, false) == ESP_OK && v == 1.0) s_lit_us[side] = now;
 }
 
 static void signal_off_init(automation_t *self)

@@ -203,6 +203,27 @@ int main(void)
         CHECK(!can_msg_fresh("NoSuchMessage", 500), "unknown message should not be fresh");
     }
 
+    // 10b. can_get_fresh: the value only from a young enough frame; 0 = three DBC periods (SCCM_leftStalk: 50 ms).
+    {
+        uint8_t d[3] = {0};
+        double v = -1;
+        dbc_pack(d, sig("SCCM_leftStalk", "SCCM_washWipeButtonStatus"), 1);
+        g_fake_time_us = 20 * 1000 * 1000;
+        set_live(0x249, 3, d);
+        g_fake_time_us += 140 * 1000;
+        CHECK(can_get_fresh(1, "SCCM_leftStalk", "SCCM_washWipeButtonStatus", 0, &v, false) == ESP_OK && v == 1,
+              "140 ms old frame is within 3 periods (150 ms)");
+        g_fake_time_us += 20 * 1000;
+        CHECK(can_get_fresh(1, "SCCM_leftStalk", "SCCM_washWipeButtonStatus", 0, &v, false) == ESP_ERR_TIMEOUT,
+              "160 ms old frame is older than 3 periods");
+        CHECK(can_get_fresh(1, "SCCM_leftStalk", "SCCM_washWipeButtonStatus", 500, &v, false) == ESP_OK,
+              "an explicit 500 ms limit still takes it");
+        CHECK(can_get(1, "SCCM_leftStalk", "SCCM_washWipeButtonStatus", &v, false) == ESP_OK,
+              "can_get ignores age");
+        CHECK(can_get_fresh(1, "EPBR_internalStatus", "EPBR_unitStatus", 0, &v, false) == ESP_ERR_NOT_FOUND,
+              "never-seen message has no fresh value");
+    }
+
     // 11. Following the car's frames: one send right after each, none while its next is due, our own clock while
     //     it is silent. UI_chargeRequest (0x333): the car sends it every 500 ms.
     {

@@ -20,6 +20,10 @@ static const char *TAG = "climate_keep";
 #define PRESENCE_MSG   "UI_vehicleControl2"
 #define PRESENCE_SIG   "UI_userPresent"
 #define PRESENCE_ID    0x3B3
+// UI_vehicleControl2 comes every 500 ms (recorded 99th percentile 0.75 s, whole-bus pauses up to 2.1 s).
+// A presence value older than this is unknown: a 1 -> 0 across a longer gap is not "the driver just left".
+// Well above the pauses seen, so an exit that briefly pauses the UI frames still counts.
+#define PRESENCE_GAP_US  (10 * 1000 * 1000)
 
 #define HVAC_MSG       "UI_hvacRequest"
 #define HVAC_ID        0x2F3
@@ -50,6 +54,7 @@ static volatile bool s_enabled = false;
 static volatile uint16_t s_keep_minutes = KEEP_DEFAULT_MIN;
 
 static volatile int s_present = -1;  // -1 = unknown
+static int64_t      s_present_us;     // arrival of the frame s_present came from
 
 static can_frame_t       s_snapshot;
 static volatile bool     s_snapshot_valid = false;
@@ -172,18 +177,21 @@ static void climate_keep_on_frame(automation_t *self, const can_tagged_frame_t *
         return;
     }
     double p;
-    if (can_get(BUS, PRESENCE_MSG, PRESENCE_SIG, &p, false) != ESP_OK) {
+    if (can_get(BUS, PRESENCE_MSG, PRESENCE_SIG, &p, false) != ESP_OK) {  // the frame just received
         return;
     }
     int present = (int)p ? 1 : 0;
-    if (present == s_present) {
+    int64_t now = esp_timer_get_time();
+    int64_t gap_us = now - s_present_us;
+    int prev = gap_us > PRESENCE_GAP_US ? -1 : s_present;
+    s_present_us = now;
+    if (present == prev) {
         return;
     }
 
-    int prev = s_present;
     s_present = present;
-    ESP_LOGI(TAG, "UI_userPresent %s -> %d",
-             prev < 0 ? "(init)" : (prev ? "1" : "0"), present);
+    ESP_LOGI(TAG, "UI_userPresent %s -> %d (%lld ms since the last frame)",
+             prev < 0 ? "(unknown)" : (prev ? "1" : "0"), present, (long long)(gap_us / 1000));
 
     if (prev == 1 && present == 0) {
         if (!s_enabled) {
