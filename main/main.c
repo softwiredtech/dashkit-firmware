@@ -59,8 +59,8 @@ static void mark_app_valid_cb(void *arg)
     }
 }
 
-#define BLE_BATCH_MAX_FRAMES  16
-#define BLE_BATCH_TIMEOUT_MS  20
+#define BLE_BATCH_MAX_FRAMES  28   // 28 x 18 bytes fill a 512-byte MTU
+#define BLE_BATCH_TIMEOUT_MS  20   // from when a batch's first frame is dequeued
 
 // Build a DashPilot-compatible BLE packet from CAN frames.
 // Format: [count][timestamp_us_LE32, bus, addr_LE32, len, data...]...
@@ -120,8 +120,11 @@ static void can_to_ble_task(void *arg)
         if (can_manager_receive(&batch[0], 100) == ESP_OK) {
             count = 1;
 
+            int64_t deadline = esp_timer_get_time() + BLE_BATCH_TIMEOUT_MS * 1000;
             while (count < BLE_BATCH_MAX_FRAMES) {
-                if (can_manager_receive(&batch[count], BLE_BATCH_TIMEOUT_MS) != ESP_OK) {
+                int64_t left_us = deadline - esp_timer_get_time();
+                if (left_us <= 0 ||
+                    can_manager_receive(&batch[count], (uint32_t)((left_us + 999) / 1000)) != ESP_OK) {
                     break;
                 }
                 count++;
