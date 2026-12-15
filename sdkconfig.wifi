@@ -3,9 +3,9 @@
 #     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi" build
 CONFIG_DASHKIT_WIFI=y
 
-# WiFi sized down: it shares ~170 KB of RAM with BLE, and the stream is a few
-# tens of KB/s. The IRAM options move WiFi code into RAM for throughput we
-# don't need.
+# WiFi sized down: the stream is a few tens of KB/s, and the BLE stack's static
+# memory is part of the image even on a WiFi boot. The IRAM options move WiFi
+# code into RAM for throughput we don't need.
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4

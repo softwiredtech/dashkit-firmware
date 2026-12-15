@@ -152,6 +152,18 @@ static void can_to_ble_task(void *arg)
     }
 }
 
+// Commit this image once it has survived the boot window (OTA rollback).
+static void start_mark_valid_timer(void)
+{
+    const esp_timer_create_args_t mv_args = {
+        .callback = mark_app_valid_cb,
+        .name = "ota_mark_valid",
+    };
+    esp_timer_handle_t mv_timer;
+    ESP_ERROR_CHECK(esp_timer_create(&mv_args, &mv_timer));
+    ESP_ERROR_CHECK(esp_timer_start_once(mv_timer, MARK_VALID_DELAY_MS * 1000ULL));
+}
+
 void app_main(void)
 {
 #ifdef CONFIG_DASHKIT_USB_STREAM
@@ -237,6 +249,18 @@ void app_main(void)
         return;
     }
 
+#ifdef CONFIG_DASHKIT_WIFI
+    // WiFi and BLE don't fit in RAM together: this boot runs one or the other.
+    if (wifi_ap_boot_mode()) {
+        ESP_LOGW(TAG, "WiFi mode: BLE is off until no WiFi client has been connected for %d min",
+                 WIFI_AP_IDLE_TIMEOUT_MIN);
+        ESP_ERROR_CHECK(wifi_ap_run());
+        start_mark_valid_timer();
+        led_set_color(LED_COLOR_GREEN);
+        return;
+    }
+#endif
+
     // BLE
     ESP_ERROR_CHECK(ble_server_init());
     ESP_ERROR_CHECK(ble_ota_init());
@@ -264,14 +288,7 @@ void app_main(void)
 
     ESP_LOGI(TAG, "DashKit firmware ready");
 
-    // Commit this image once it has survived the boot window (OTA rollback).
-    const esp_timer_create_args_t mv_args = {
-        .callback = mark_app_valid_cb,
-        .name = "ota_mark_valid",
-    };
-    esp_timer_handle_t mv_timer;
-    ESP_ERROR_CHECK(esp_timer_create(&mv_args, &mv_timer));
-    ESP_ERROR_CHECK(esp_timer_start_once(mv_timer, MARK_VALID_DELAY_MS * 1000ULL));
+    start_mark_valid_timer();
 
     led_set_color(LED_COLOR_GREEN);
 }

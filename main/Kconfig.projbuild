@@ -55,8 +55,10 @@ menu "DashKit"
             DashKit's own WPA2 access point (SSID DashKit-XXXX, 192.168.4.1)
             and a CANserver-compatible Panda UDP server on port 1338, which
             Scan My Tesla connects to as a "WiFi CANserver". Read-only: the
-            stream never transmits on a CAN bus. The AP stays off until the
-            app turns it on and sets its password (app channel command 0x10).
+            stream never transmits on a CAN bus. WiFi replaces BLE while it is
+            on: the app turns it on (app channel command 0x10), DashKit
+            reboots into WiFi mode, and it reboots back into BLE once no WiFi
+            client has been connected for 5 minutes.
             Build with the sdkconfig.wifi overlay, which also sizes the WiFi
             stack down to fit next to BLE.
 
@@ -65,10 +67,11 @@ menu "DashKit"
         depends on DASHKIT_WIFI
         default ""
         help
-            Development aid. If set (8..63 characters), a device with no
-            saved WiFi password brings the AP up at boot with this one.
-            Leave empty for release builds: the AP then stays off until the
-            app enables it.
+            For builds with no app support. If set (8..63 characters), the
+            device starts in WiFi mode on every boot except the reboot that
+            follows the idle timeout, so power-cycling it brings WiFi back.
+            A password saved by the app takes precedence. Leave empty for
+            release builds: WiFi then stays off until the app enables it.
 
     config DASHKIT_LISTEN_ONLY
         bool "Listen-only build (never transmit on the CAN buses)"

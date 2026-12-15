@@ -64,10 +64,12 @@ extern "C" {
 #define TESLA_PROVISION_LEN      25     // 1 opcode + 17 VIN + 1 type + 6 MAC
 
 // WiFi access point (Scan My Tesla stream): [opcode][enable][password...].
-// enable: 1 = on, 0 = off. password: 8..63 printable ASCII bytes, replaces the
-// saved one; omit it to keep the saved one (turning on with none saved fails).
-// The AP is SSID "DashKit-XXXX" (last two bytes of its MAC), WPA2, 192.168.4.1;
-// the setting survives reboots.
+// enable: 1 = reboot into WiFi mode, 0 = only save the password. password:
+// 8..63 printable ASCII bytes, replaces the saved one; omit it to keep the
+// saved one (enabling with none saved fails). WiFi mode replaces BLE: the link
+// drops, DashKit comes back as AP "DashKit-XXXX" (last two bytes of its MAC,
+// WPA2, 192.168.4.1) and returns to BLE by itself once no WiFi client has been
+// connected for WIFI_AP_IDLE_TIMEOUT_MIN minutes.
 #define APP_CMD_WIFI_AP          0x10
 #define APP_WIFI_AP_MAX_LEN      65     // 1 opcode + 1 enable + 63 password
 

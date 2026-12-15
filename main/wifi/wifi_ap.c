@@ -1,10 +1,13 @@
 #include "wifi_ap.h"
 #include "smt_server.h"
 
+#include "esp_bt.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -19,8 +22,10 @@ static const char *TAG = "wifi_ap";
 #define NVS_KEY_ON     "on"
 #define NVS_KEY_PASS   "pass"
 
-#define AP_CHANNEL     1
-#define AP_MAX_CLIENTS 2
+#define AP_CHANNEL      1
+#define AP_MAX_CLIENTS  2
+#define IDLE_CHECK_US   (10 * 1000000LL)
+#define IDLE_TIMEOUT_US (WIFI_AP_IDLE_TIMEOUT_MIN * 60 * 1000000LL)
 
 typedef struct {
     bool enable;
@@ -30,8 +35,9 @@ typedef struct {
 static QueueHandle_t s_requests;
 static char s_password[WIFI_AP_PASSWORD_MAX + 1];
 static volatile bool s_has_password;
-static bool s_driver_ready;
-static bool s_running;
+
+static volatile int s_clients;
+static volatile int64_t s_idle_since_us;
 
 static bool password_valid(const char *p, size_t len)
 {
@@ -55,22 +61,59 @@ static void save(bool on)
     if (err != ESP_OK) ESP_LOGW(TAG, "save failed: %s", esp_err_to_name(err));
 }
 
+bool wifi_ap_boot_mode(void)
+{
+    uint8_t on = 0;
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
+        size_t len = sizeof(s_password);
+        if (nvs_get_str(nvs, NVS_KEY_PASS, s_password, &len) != ESP_OK) s_password[0] = '\0';
+        nvs_get_u8(nvs, NVS_KEY_ON, &on);
+        nvs_close(nvs);
+    }
+    s_has_password = password_valid(s_password, strlen(s_password));
+
+    // Build-time password, for builds with no app to turn WiFi on: every boot
+    // is a WiFi boot except the software reset that follows the idle timeout,
+    // so power-cycling the device brings WiFi back.
+    const char *preset = CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD;
+    if (password_valid(preset, strlen(preset))) {
+        if (!s_has_password) {
+            strlcpy(s_password, preset, sizeof(s_password));
+            s_has_password = true;
+        }
+        if (esp_reset_reason() != ESP_RST_SW) on = 1;
+    }
+    return on && s_has_password;
+}
+
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     (void)base;
     if (id == WIFI_EVENT_AP_STACONNECTED) {
         const wifi_event_ap_staconnected_t *e = data;
+        s_clients++;
         ESP_LOGI(TAG, "client " MACSTR " joined", MAC2STR(e->mac));
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
         const wifi_event_ap_stadisconnected_t *e = data;
+        if (s_clients > 0) s_clients--;
+        s_idle_since_us = esp_timer_get_time();
         ESP_LOGI(TAG, "client " MACSTR " left", MAC2STR(e->mac));
     }
 }
 
-static esp_err_t driver_init(void)
+static void idle_check_cb(void *arg)
 {
-    if (s_driver_ready) return ESP_OK;
+    (void)arg;
+    if (s_clients > 0 || esp_timer_get_time() - s_idle_since_us < IDLE_TIMEOUT_US) return;
+    ESP_LOGW(TAG, "no WiFi client for %d min, rebooting into BLE mode", WIFI_AP_IDLE_TIMEOUT_MIN);
+    save(false);
+    esp_restart();
+}
+
+static esp_err_t ap_start(void)
+{
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK) return err;
     err = esp_event_loop_create_default();
@@ -81,14 +124,6 @@ static esp_err_t driver_init(void)
     if (err != ESP_OK) return err;
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, NULL);
-    s_driver_ready = true;
-    return ESP_OK;
-}
-
-static esp_err_t ap_start(void)
-{
-    esp_err_t err = driver_init();
-    if (err != ESP_OK) return err;
 
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
@@ -104,40 +139,35 @@ static esp_err_t ap_start(void)
                                        "DashKit-%02X%02X", mac[4], mac[5]);
     strlcpy((char *)ap.ap.password, s_password, sizeof(ap.ap.password));
 
-    if (s_running) {
-        esp_wifi_stop();
-        s_running = false;
-    }
     err = esp_wifi_set_mode(WIFI_MODE_AP);
     if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
     if (err == ESP_OK) err = esp_wifi_start();
     if (err != ESP_OK) return err;
-    s_running = true;
-    smt_server_start();
     ESP_LOGI(TAG, "AP \"%s\" up on channel %d", (const char *)ap.ap.ssid, AP_CHANNEL);
     return ESP_OK;
 }
 
-static void ap_stop(void)
+esp_err_t wifi_ap_run(void)
 {
-    if (!s_running) return;
-    esp_wifi_stop();
-    s_running = false;
-    ESP_LOGI(TAG, "AP down");
-}
+    // BLE stays off for this boot; hand its reserved memory to the heap.
+    esp_err_t err = esp_bt_mem_release(ESP_BT_MODE_BLE);
+    if (err != ESP_OK) ESP_LOGW(TAG, "BT memory release failed: %s", esp_err_to_name(err));
 
-static void apply(const ap_request_t *req)
-{
-    if (req->password[0]) {
-        strlcpy(s_password, req->password, sizeof(s_password));
-        s_has_password = true;
+    err = ap_start();
+    if (err != ESP_OK) {
+        // Don't strand the device in a mode nothing can reach.
+        ESP_LOGE(TAG, "AP start failed (%s), rebooting into BLE mode", esp_err_to_name(err));
+        save(false);
+        esp_restart();
     }
-    if (req->enable) {
-        esp_err_t err = ap_start();
-        if (err != ESP_OK) ESP_LOGE(TAG, "AP start failed: %s", esp_err_to_name(err));
-    } else {
-        ap_stop();
-    }
+    smt_server_start();
+
+    s_idle_since_us = esp_timer_get_time();
+    const esp_timer_create_args_t args = { .callback = idle_check_cb, .name = "wifi_idle" };
+    esp_timer_handle_t timer;
+    err = esp_timer_create(&args, &timer);
+    if (err == ESP_OK) err = esp_timer_start_periodic(timer, IDLE_CHECK_US);
+    return err;
 }
 
 static void wifi_ap_task(void *arg)
@@ -146,8 +176,16 @@ static void wifi_ap_task(void *arg)
     ap_request_t req;
     while (true) {
         if (xQueueReceive(s_requests, &req, portMAX_DELAY) != pdTRUE) continue;
-        apply(&req);
+        if (req.password[0]) {
+            strlcpy(s_password, req.password, sizeof(s_password));
+            s_has_password = true;
+        }
         save(req.enable);
+        if (req.enable) {
+            ESP_LOGW(TAG, "WiFi requested, rebooting into WiFi mode");
+            vTaskDelay(pdMS_TO_TICKS(200));  // let the BLE write ack flush
+            esp_restart();
+        }
     }
 }
 
@@ -155,33 +193,9 @@ esp_err_t wifi_ap_init(void)
 {
     s_requests = xQueueCreate(1, sizeof(ap_request_t));
     if (!s_requests) return ESP_ERR_NO_MEM;
-
-    uint8_t on = 0;
-    nvs_handle_t nvs;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
-        size_t len = sizeof(s_password);
-        if (nvs_get_str(nvs, NVS_KEY_PASS, s_password, &len) != ESP_OK) s_password[0] = '\0';
-        nvs_get_u8(nvs, NVS_KEY_ON, &on);
-        nvs_close(nvs);
-    }
-    s_has_password = password_valid(s_password, strlen(s_password));
-
-    // Build-time password: lets a dev build bring the AP up before any app has configured it.
-    if (!s_has_password && password_valid(CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD,
-                                          strlen(CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD))) {
-        strlcpy(s_password, CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD, sizeof(s_password));
-        s_has_password = true;
-        on = 1;
-    }
-
-    if (xTaskCreatePinnedToCore(wifi_ap_task, "wifi_ap", 4096, NULL, 4, NULL, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(wifi_ap_task, "wifi_ap", 3072, NULL, 4, NULL, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    if (on && s_has_password) {
-        ap_request_t req = { .enable = true };
-        xQueueOverwrite(s_requests, &req);
-    }
-    ESP_LOGI(TAG, "WiFi AP %s", on && s_has_password ? "enabled" : "off");
     return ESP_OK;
 }
 

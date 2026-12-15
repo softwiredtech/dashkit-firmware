@@ -104,7 +104,7 @@ static int app_cmd_access(uint16_t conn_handle, uint16_t attr_handle,
             ESP_LOGW(TAG, "WiFi AP command failed: %s", esp_err_to_name(werr));
             return BLE_ATT_ERR_UNLIKELY;
         }
-        ESP_LOGI(TAG, "WiFi AP %s", buf[1] ? "on" : "off");
+        ESP_LOGI(TAG, "WiFi AP %s", buf[1] ? "requested" : "password saved");
         return 0;
     }
 #endif

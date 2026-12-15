@@ -48,7 +48,9 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 
 DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) over its own WiFi network, as a "WiFi CANserver". The stream is read-only and carries both buses in full. Confirmed working with Scan My Tesla on iOS.
 
-1. Turn the access point on and set its password over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`). It is off by default and the setting survives reboots. Until DashPilot can do this, set `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` at build time: a device with no saved password then brings the access point up at boot.
+WiFi and BLE don't fit in the chip's RAM together, so WiFi is a separate mode: DashKit reboots into it with BLE off (no DashPilot, no Tesla BLE key; automations and gestures keep running), and reboots back into normal BLE mode once no WiFi client has been connected for 5 minutes.
+
+1. Switch DashKit to WiFi mode over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`), which also sets the WiFi password. Until DashPilot can do this, set `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` at build time: the device then starts in WiFi mode whenever it is powered on.
 2. Join the `DashKit-XXXX` network on the phone.
 3. In Scan My Tesla's settings, pick **CanServer/S3XY**, and on the CanServer tab enter the IP `192.168.4.1`.
 
@@ -66,7 +68,7 @@ idf.py -B build-wifi -D SDKCONFIG=build-wifi/sdkconfig \
   build flash monitor
 ```
 
-The access point is then up at boot; the log shows `wifi_ap: AP "DashKit-XXXX" up`. Leave the password file out to build a device whose access point stays off until the app enables it. To change either later, delete `build-wifi/sdkconfig` before rebuilding.
+The device then starts in WiFi mode at power-on; the log shows `wifi_ap: AP "DashKit-XXXX" up`. After the 5-minute idle timeout it is back in BLE mode until the next power cycle. Leave the password file out to build a device that stays in BLE mode until the app asks for WiFi. To change either later, delete `build-wifi/sdkconfig` before rebuilding.
 
 ## Interior ambient lighting
 
@@ -154,8 +156,8 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
-| `CONFIG_DASHKIT_WIFI` | n | WiFi access point with the Scan My Tesla stream (off at runtime until the app enables it) |
-| `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | Development aid: AP password for a device the app has not configured; brings the AP up at boot |
+| `CONFIG_DASHKIT_WIFI` | n | WiFi mode with the Scan My Tesla stream (replaces BLE while on; entered from the app) |
+| `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | For builds with no app support: AP password, and WiFi mode at every power-on |
 | `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
 Run `idf.py fullclean && idf.py build` after changing options.
