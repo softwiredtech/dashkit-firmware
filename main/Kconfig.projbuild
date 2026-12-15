@@ -48,6 +48,26 @@ menu "DashKit"
             framed capture stream on session start. The CAN controller mode and
             native transmit paths are unchanged.
 
+    config DASHKIT_WIFI
+        bool "WiFi access point with the Scan My Tesla stream"
+        default y
+        help
+            DashKit's own WPA2 access point (SSID DashKit-XXXX, 192.168.4.1)
+            and a CANserver-compatible Panda UDP server on port 1338, which
+            Scan My Tesla connects to as a "WiFi CANserver". Read-only: the
+            stream never transmits on a CAN bus. The AP stays off until the
+            app turns it on and sets its password (app channel command 0x10).
+
+    config DASHKIT_WIFI_DEFAULT_PASSWORD
+        string "WiFi AP password for a device the app has not configured"
+        depends on DASHKIT_WIFI
+        default ""
+        help
+            Development aid. If set (8..63 characters), a device with no
+            saved WiFi password brings the AP up at boot with this one.
+            Leave empty for release builds: the AP then stays off until the
+            app enables it.
+
     config DASHKIT_LISTEN_ONLY
         bool "Listen-only build (never transmit on the CAN buses)"
         default n

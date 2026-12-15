@@ -13,6 +13,9 @@
 #include "ble_server.h"
 #include "ble_ota.h"
 #include "ble_appchan.h"
+#ifdef CONFIG_DASHKIT_WIFI
+#include "wifi_ap.h"
+#endif
 #include "tesla_ble_adapter.h"
 #include "tesla_ble_client.h"
 #include "tesla_pairing.h"
@@ -250,6 +253,10 @@ void app_main(void)
              CONFIG_BT_NIMBLE_ROLE_CENTRAL);
     ESP_ERROR_CHECK(tesla_pairing_init());
     ESP_ERROR_CHECK(tesla_ble_client_init());
+#endif
+
+#ifdef CONFIG_DASHKIT_WIFI
+    ESP_ERROR_CHECK(wifi_ap_init());
 #endif
 
     // Bridge task: CAN -> BLE

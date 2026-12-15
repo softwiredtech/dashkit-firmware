@@ -41,6 +41,16 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 - An on-device DBC signal layer decodes and caches the latest value of every message it tracks. Automations read signals by name rather than by raw bytes.
 - Frames are streamed to the phone over an encrypted, bonded BLE link.
 
+## Scan My Tesla
+
+DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) (Android and iOS) over its own WiFi network, as a "WiFi CANserver". The stream is read-only.
+
+1. Turn the access point on and set its password over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`). It is off by default and the setting survives reboots.
+2. Join the `DashKit-XXXX` network on the phone.
+3. In Scan My Tesla, pick the WiFi CANserver / S3XY adapter, with IP `192.168.4.1`.
+
+DashKit speaks CANserver's Panda UDP protocol on port 1338 (`main/wifi/smt_protocol.h`): the vehicle bus is bus 0 and the chassis bus is bus 1, as on a CANserver. To try it before the app supports it, build with `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` set: a device with no saved password then brings the AP up at boot.
+
 ## Interior ambient lighting
 
 Vehicle CAN (bus 1) ID **0x679**, `UI_ambientLightingCtrls`, is forwarded
@@ -127,6 +137,8 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
+| `CONFIG_DASHKIT_WIFI` | y | WiFi access point with the Scan My Tesla stream (off at runtime until the app enables it) |
+| `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | Development aid: AP password for a device the app has not configured; brings the AP up at boot |
 | `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
 Run `idf.py fullclean && idf.py build` after changing options.
@@ -153,6 +165,7 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
 |------|----------|
 | `main/can/` | MCP251xFD driver, CAN manager, app CAN filter, DBC signal layer |
 | `main/ble/` | NimBLE GATT server, OTA service, app channel |
+| `main/wifi/` | WiFi access point, Scan My Tesla (Panda UDP) server |
 | `main/controls/` | Vehicle control commands, battery preheat |
 | `main/automation/` | One file per automation, plus the registry |
 | `main/tesla/` | Tesla BLE key enrollment and vehicle-command client |

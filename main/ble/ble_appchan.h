@@ -63,6 +63,14 @@ extern "C" {
 #define TESLA_CMD_PROVISION      0x04
 #define TESLA_PROVISION_LEN      25     // 1 opcode + 17 VIN + 1 type + 6 MAC
 
+// WiFi access point (Scan My Tesla stream): [opcode][enable][password...].
+// enable: 1 = on, 0 = off. password: 8..63 printable ASCII bytes, replaces the
+// saved one; omit it to keep the saved one (turning on with none saved fails).
+// The AP is SSID "DashKit-XXXX" (last two bytes of its MAC), WPA2, 192.168.4.1;
+// the setting survives reboots.
+#define APP_CMD_WIFI_AP          0x10
+#define APP_WIFI_AP_MAX_LEN      65     // 1 opcode + 1 enable + 63 password
+
 // Register the service in the GATT table (always built, like ble_ota). Called
 // after ble_server_init().
 esp_err_t ble_appchan_init(void);
