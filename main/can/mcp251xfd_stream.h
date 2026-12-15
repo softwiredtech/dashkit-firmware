@@ -76,6 +76,7 @@ typedef struct {
     uint32_t rx_desync;                  // tail did not move as far as we incremented it
     uint32_t tx_frames;                  // frames handed to the chip
     uint32_t tx_full;                    // sends refused: TX FIFO full
+    uint32_t tx_aborted;                 // TX FIFO resets after a frame used up its 3 retries
     uint32_t spi_errors;                 // failed SPI transfers
 } mcpfd_stats_t;
 

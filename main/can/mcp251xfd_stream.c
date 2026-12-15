@@ -27,6 +27,9 @@
 #define FIFOSTA_TFNRFNIF    (1u << 0)    // RX: not empty / TX: not full
 #define FIFOSTA_TFERFFIF    (1u << 2)    // RX: full
 #define FIFOSTA_RXOVIF      (1u << 3)    // RX: a frame was dropped (sticky)
+#define FIFOSTA_TXATIF      (1u << 4)    // TX: attempts used up
+#define FIFOSTA_TXABT       (1u << 7)    // TX: a frame was aborted
+#define FIFOCON_TXAT_3      (1u << 21)   // TX: 3 retries (needs C1CON.RTXAT)
 #define FIFOSTA_FIFOCI(sta) (((sta) >> 8) & 0x1F)   // RX: index the next frame is stored at
 
 // Filter control byte: enabled, storing into FIFO n.
@@ -35,7 +38,8 @@
 
 // FIFOCON values we configure, so run-time writes need no read-modify-write.
 #define RX_CON(depth)   ((((uint32_t)(depth) - 1) << FIFOCON_FSIZE_SHIFT) | FIFOCON_TFNRFNIE | MCP251XFD_RX_TIMESTAMP_ENABLE)
-#define TX_CON          ((((uint32_t)MCPFD_TX_DEPTH - 1) << FIFOCON_FSIZE_SHIFT) | FIFOCON_TXEN)
+// 3 retries: two senders of one id would otherwise retry into each other toward bus-off
+#define TX_CON          ((((uint32_t)MCPFD_TX_DEPTH - 1) << FIFOCON_FSIZE_SHIFT) | FIFOCON_TXEN | FIFOCON_TXAT_3)
 
 // ---------------------------------------------------------------------------
 // SPI helpers (caller holds the device lock)
@@ -319,6 +323,19 @@ int mcpfd_stream_step(mcpfd_stream_t *s, const mcpfd_hooks_t *h)
 // ---------------------------------------------------------------------------
 // Transmit
 // ---------------------------------------------------------------------------
+// A frame that used up its retries would go out late on the next TXREQ: drop it and anything queued behind it.
+static esp_err_t tx_fifo_drop(mcpfd_stream_t *s)
+{
+    uint32_t con = FIFOCON_FRESET;
+    esp_err_t err = reg_write32(s, REG_C1FIFOCON(MCPFD_FIFO_TX), TX_CON | FIFOCON_FRESET);
+    if (err == ESP_OK) err = reg_write32(s, REG_C1FIFOSTA(MCPFD_FIFO_TX), 0);   // clears TXATIF
+    for (int i = 0; err == ESP_OK && (con & FIFOCON_FRESET) && i < 8; i++) {
+        err = reg_read32(s, REG_C1FIFOCON(MCPFD_FIFO_TX), &con);
+    }
+    if (err == ESP_OK) s->stats.tx_aborted++;
+    return err;
+}
+
 esp_err_t mcpfd_stream_send(mcpfd_stream_t *s, const can_frame_t *frame)
 {
     if (frame->dlc > 8) return ESP_ERR_NOT_SUPPORTED;
@@ -328,6 +345,13 @@ esp_err_t mcpfd_stream_send(mcpfd_stream_t *s, const can_frame_t *frame)
     if (err != ESP_OK) return err;
     uint32_t sta = le32(s->reg_rx + 2);
     uint32_t ua  = le32(s->reg_rx + 6);
+    if (sta & (FIFOSTA_TXATIF | FIFOSTA_TXABT)) {
+        err = tx_fifo_drop(s);
+        if (err == ESP_OK) err = reg_read(s, REG_C1FIFOSTA(MCPFD_FIFO_TX), 8);
+        if (err != ESP_OK) return err;
+        sta = le32(s->reg_rx + 2);
+        ua  = le32(s->reg_rx + 6);
+    }
     if (!(sta & FIFOSTA_TFNRFNIF)) {
         s->stats.tx_full++;
         return ESP_ERR_NO_MEM;
