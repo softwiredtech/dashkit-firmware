@@ -3,6 +3,9 @@
 #ifdef CONFIG_DASHKIT_USB_STREAM
 #include "usb_serial.h"
 #endif
+#ifdef CONFIG_DASHKIT_WIFI
+#include "smt_server.h"
+#endif
 #include "automation_manager.h"
 #include "vehicle_control.h"
 #include "dbc.h"
@@ -29,6 +32,9 @@ static void on_frame_received(const can_tagged_frame_t *frame, void *user_ctx)
     (void)user_ctx;
 #ifdef CONFIG_DASHKIT_USB_STREAM
     usb_serial_submit(frame);
+#endif
+#ifdef CONFIG_DASHKIT_WIFI
+    smt_server_submit(frame);
 #endif
     if (!s_rx_queue) return;
     // The controllers deliver every frame on the bus. The firmware's own work is only for the ids in

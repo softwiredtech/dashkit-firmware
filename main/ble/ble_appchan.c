@@ -10,6 +10,10 @@
 #include "tesla_pairing.h"
 #endif
 
+#ifdef CONFIG_DASHKIT_WIFI
+#include "wifi_ap.h"
+#endif
+
 #include <string.h>
 
 static const char *TAG = "ble_appchan";
@@ -85,11 +89,25 @@ static int app_cmd_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
 
-    // Longest command is TESLA_CMD_PROVISION at 25 bytes; the rest are 3.
-    uint8_t buf[TESLA_PROVISION_LEN];
+    uint8_t buf[APP_WIFI_AP_MAX_LEN];
     uint16_t copy_len = len < sizeof(buf) ? len : sizeof(buf);
     os_mbuf_copydata(ctxt->om, 0, copy_len, buf);
     uint8_t opcode = buf[0];
+
+#ifdef CONFIG_DASHKIT_WIFI
+    if (opcode == APP_CMD_WIFI_AP) {
+        if (len < 2 || len > APP_WIFI_AP_MAX_LEN) {
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        esp_err_t werr = wifi_ap_configure(buf[1] != 0, (const char *)&buf[2], len - 2);
+        if (werr != ESP_OK) {
+            ESP_LOGW(TAG, "WiFi AP command failed: %s", esp_err_to_name(werr));
+            return BLE_ATT_ERR_UNLIKELY;
+        }
+        ESP_LOGI(TAG, "WiFi AP %s", buf[1] ? "requested" : "password saved");
+        return 0;
+    }
+#endif
 
 #if CONFIG_DASHKIT_TESLA_BLE
     esp_err_t err;

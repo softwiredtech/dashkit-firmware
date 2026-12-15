@@ -41,6 +41,35 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 - An on-device DBC signal layer decodes and caches the latest value of every message it tracks. Automations read signals by name rather than by raw bytes.
 - Frames are streamed to the phone over an encrypted, bonded BLE link.
 
+## Scan My Tesla
+
+> [!NOTE]
+> Experimental and not in the default build yet: DashPilot has no switch for it. See [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
+
+DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) over its own WiFi network, as a "WiFi CANserver". The stream is read-only and carries both buses in full. Confirmed working with Scan My Tesla on iOS.
+
+WiFi and BLE don't fit in the chip's RAM together, so WiFi is a separate mode: DashKit reboots into it with BLE off (no DashPilot, no Tesla BLE key; automations and gestures keep running), and reboots back into normal BLE mode once no WiFi client has been connected for 5 minutes.
+
+1. Switch DashKit to WiFi mode over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`), which also sets the WiFi password. Until DashPilot can do this, set `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` at build time: the device then starts in WiFi mode whenever it is powered on.
+2. Join the `DashKit-XXXX` network on the phone.
+3. In Scan My Tesla's settings, pick **CanServer/S3XY**, and on the CanServer tab enter the IP `192.168.4.1`.
+
+DashKit speaks CANserver's Panda UDP protocol on port 1338 (`main/wifi/smt_protocol.h`): the vehicle bus is bus 0 and the chassis bus is bus 1, as on a CANserver.
+
+### Building with Scan My Tesla support
+
+Pick a WiFi password (8 to 63 characters), then build with the `sdkconfig.wifi` overlay into its own build directory:
+
+```bash
+mkdir -p build-wifi
+echo 'CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD="choose-a-password"' > build-wifi/password.defaults
+idf.py -B build-wifi -D SDKCONFIG=build-wifi/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi;build-wifi/password.defaults" \
+  build flash monitor
+```
+
+The device then starts in WiFi mode at power-on; the log shows `wifi_ap: AP "DashKit-XXXX" up`. After the 5-minute idle timeout it is back in BLE mode until the next power cycle. Leave the password file out to build a device that stays in BLE mode until the app asks for WiFi. To change either later, delete `build-wifi/sdkconfig` before rebuilding.
+
 ## Interior ambient lighting
 
 Vehicle CAN (bus 1) ID **0x679**, `UI_ambientLightingCtrls`, is forwarded
@@ -127,6 +156,8 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
+| `CONFIG_DASHKIT_WIFI` | n | WiFi mode with the Scan My Tesla stream (replaces BLE while on; entered from the app) |
+| `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | For builds with no app support: AP password, and WiFi mode at every power-on |
 | `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
 Run `idf.py fullclean && idf.py build` after changing options.
@@ -137,6 +168,8 @@ To build the listen-only variant without touching your normal build:
 idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build
 ```
+
+The WiFi build is described under [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
 
 ## Web installer
 
@@ -153,6 +186,7 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
 |------|----------|
 | `main/can/` | MCP251xFD driver, CAN manager, app CAN filter, DBC signal layer |
 | `main/ble/` | NimBLE GATT server, OTA service, app channel |
+| `main/wifi/` | WiFi access point, Scan My Tesla (Panda UDP) server |
 | `main/controls/` | Vehicle control commands, battery preheat |
 | `main/automation/` | One file per automation, plus the registry |
 | `main/tesla/` | Tesla BLE key enrollment and vehicle-command client |

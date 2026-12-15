@@ -24,6 +24,11 @@ if(CONFIG_DASHKIT_USB_STREAM)
     list(APPEND USB_SRCS "usb/usb_serial.c")
 endif()
 
+set(WIFI_SRCS "")
+if(CONFIG_DASHKIT_WIFI)
+    list(APPEND WIFI_SRCS "wifi/wifi_ap.c" "wifi/smt_server.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -48,6 +53,7 @@ idf_component_register(
         "ble/ble_ota.c"
         "ble/ble_appchan.c"
         ${USB_SRCS}
+        ${WIFI_SRCS}
         ${TESLA_SRCS}
         ${BTHOME_SRCS}
     INCLUDE_DIRS
@@ -55,6 +61,7 @@ idf_component_register(
         "can"
         "can/dbc"
         "usb"
+        "wifi"
         "controls"
         "automation"
         "ble"
@@ -67,6 +74,10 @@ idf_component_register(
         bt
         esp_timer
         app_update
+        esp_wifi
+        esp_netif
+        esp_event
+        lwip
         # Tesla vehicle-command protocol component (committed nanopb bindings +
         # crypto/session/protobuf-build). mbedtls is an explicit dependency of
         # the main component because the Tesla client drives the crypto layer.
