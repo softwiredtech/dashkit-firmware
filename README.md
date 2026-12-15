@@ -43,13 +43,30 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 
 ## Scan My Tesla
 
-DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) (Android and iOS) over its own WiFi network, as a "WiFi CANserver". The stream is read-only.
+> [!NOTE]
+> Experimental and not in the default build yet: DashPilot has no switch for it. See [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
 
-1. Turn the access point on and set its password over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`). It is off by default and the setting survives reboots.
+DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) over its own WiFi network, as a "WiFi CANserver". The stream is read-only and carries both buses in full. Confirmed working with Scan My Tesla on iOS.
+
+1. Turn the access point on and set its password over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`). It is off by default and the setting survives reboots. Until DashPilot can do this, set `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` at build time: a device with no saved password then brings the access point up at boot.
 2. Join the `DashKit-XXXX` network on the phone.
-3. In Scan My Tesla, pick the WiFi CANserver / S3XY adapter, with IP `192.168.4.1`.
+3. In Scan My Tesla's settings, pick **CanServer/S3XY**, and on the CanServer tab enter the IP `192.168.4.1`.
 
-DashKit speaks CANserver's Panda UDP protocol on port 1338 (`main/wifi/smt_protocol.h`): the vehicle bus is bus 0 and the chassis bus is bus 1, as on a CANserver. To try it before the app supports it, build with `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` set: a device with no saved password then brings the AP up at boot.
+DashKit speaks CANserver's Panda UDP protocol on port 1338 (`main/wifi/smt_protocol.h`): the vehicle bus is bus 0 and the chassis bus is bus 1, as on a CANserver.
+
+### Building with Scan My Tesla support
+
+Pick a WiFi password (8 to 63 characters), then build with the `sdkconfig.wifi` overlay into its own build directory:
+
+```bash
+mkdir -p build-wifi
+echo 'CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD="choose-a-password"' > build-wifi/password.defaults
+idf.py -B build-wifi -D SDKCONFIG=build-wifi/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi;build-wifi/password.defaults" \
+  build flash monitor
+```
+
+The access point is then up at boot; the log shows `wifi_ap: AP "DashKit-XXXX" up`. Leave the password file out to build a device whose access point stays off until the app enables it. To change either later, delete `build-wifi/sdkconfig` before rebuilding.
 
 ## Interior ambient lighting
 
@@ -137,7 +154,7 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
-| `CONFIG_DASHKIT_WIFI` | y | WiFi access point with the Scan My Tesla stream (off at runtime until the app enables it) |
+| `CONFIG_DASHKIT_WIFI` | n | WiFi access point with the Scan My Tesla stream (off at runtime until the app enables it) |
 | `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | Development aid: AP password for a device the app has not configured; brings the AP up at boot |
 | `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
@@ -149,6 +166,8 @@ To build the listen-only variant without touching your normal build:
 idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build
 ```
+
+The WiFi build is described under [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
 
 ## Web installer
 
