@@ -1,11 +1,13 @@
-// Battery-preheat automation. Fakes a UI_tripPlanning (0x347) frame so the car
-// thinks it is navigating to a Supercharger and preconditions/heats the battery.
+// Battery-preheat automation. Sends the UI_tripPlanning (0x347) frame the car
+// itself sends while the app's "Precondition for Fast Charging" is on, so the car
+// preconditions/heats the battery with no faked navigation.
 //
 // CAN ID history: UI_tripPlanning lived at 0x082 until the 2026 Tesla firmware
 // update moved it to 0x347 (839). The byte layout is unchanged. The car sends
-// an idle frame `00 7F FF 80 FF 03 00 80` at 1 Hz; while preheating, a frame
-// `AE 50 C8 28 FF 03 00 80` appears right after it, and the BMS/VCFRONT waste-heat
-// request (0x241/0x268) starts ~1 s later (comma rlog, 2026-09-06).
+// an idle frame `00 7F FF 80 FF 03 00 80` at 1 Hz; with the app's precondition on
+// it sends `A0 50 AC 80 FF 07 00 80`, and the battery heating request (0x268)
+// rises ~1.3 s later (2026-12-16 capture, three on/off cycles). The earlier
+// faked Supercharger-nav frame was `AE 50 C8 28 FF 03 00 80` (comma rlog, 2026-09-06).
 //
 // Runs on the shared automation timer (2 ms tick). After each of the car's
 // UI_tripPlanning frames it rewrites the frame with the preheat fields set.
@@ -26,19 +28,10 @@ static const char *TAG = "bat_preheat";
 // Log every other frame sent (one a second) so the bus log isn't flooded.
 #define PREHEAT_LOG_EVERY  2
 
-// Captured 0x347 payload from a real car (post-2026 firmware) while its battery
-// was preheating. The pre-update 0x082 capture was AE 50 C5 80 FF 03 00 80; only
-// UI_someValueB (0xC5 -> 0xC8) and byte 3 (0x80 -> 0x28) differ.
-static const uint8_t PREHEAT_DEFAULT[8] = {
-    0xAE, 0x50, 0xC8, 0x28, 0xFF, 0x03, 0x00, 0x80,
+// The car's idle 0x347, used when no live frame has been seen yet.
+static const uint8_t TRIP_PLANNING_IDLE[8] = {
+    0x00, 0x7F, 0xFF, 0x80, 0xFF, 0x03, 0x00, 0x80,
 };
-
-// Values forced into the live frame every tick (see PREHEAT_DEFAULT).
-#define PREHEAT_SC_TYPE       3      // UI_navSuperchargerType
-#define PREHEAT_PRECOND_STATE 1      // UI_batteryPreconditioningState
-#define PREHEAT_SOME_VALUE_A  0x50   // byte 1
-#define PREHEAT_SOME_VALUE_B  0xC8   // byte 2
-#define PREHEAT_SOME_VALUE_C  0x28   // byte 3
 
 static volatile bool s_enabled = false;
 
@@ -72,26 +65,18 @@ static void battery_preheat_on_tick(automation_t *self)
 
     can_frame_t f;
     bool live = (can_frame_live(BUS, "UI_tripPlanning", &f) == ESP_OK);
+    if (live && battery_preheat_car_navigating(f.data)) {
+        return;
+    }
     if (!live) {
         if (can_frame_init("UI_tripPlanning", &f) != ESP_OK) {
             return;
         }
-        memcpy(f.data, PREHEAT_DEFAULT, sizeof(PREHEAT_DEFAULT));
+        memcpy(f.data, TRIP_PLANNING_IDLE, sizeof(TRIP_PLANNING_IDLE));
     }
 
-    // Force the preheat fields so the frame matches the real car's active
-    // 0x347 frame byte-for-byte in bytes 0..3 (AE 50 C8 28); bytes 4..7 are
-    // kept from the live frame (FF 03 00 80 in both idle and active captures).
-    // Original 0x082 reference: https://www.teslaownersonline.com/threads/diagnostic-port-and-data-access.7502/page-37
-    dbc_msg_t m = dbc_msg("UI_tripPlanning");
-    dbc_pack(f.data, dbc_sig(m, "UI_tripPlanningActive"),          0);
-    dbc_pack(f.data, dbc_sig(m, "UI_navToSupercharger"),           1);
-    dbc_pack(f.data, dbc_sig(m, "UI_navSuperchargerType"),         PREHEAT_SC_TYPE);
-    dbc_pack(f.data, dbc_sig(m, "UI_batteryPreconditioningState"), PREHEAT_PRECOND_STATE);
-    dbc_pack(f.data, dbc_sig(m, "UI_requestBatteryHeating"),       1);
-    dbc_pack(f.data, dbc_sig(m, "UI_someValueA"),                  PREHEAT_SOME_VALUE_A);
-    dbc_pack(f.data, dbc_sig(m, "UI_someValueB"),                  PREHEAT_SOME_VALUE_B);
-    dbc_pack(f.data, dbc_sig(m, "UI_someValueC"),                  PREHEAT_SOME_VALUE_C);
+    // The rest of the live frame (bytes 4-7 apart from byte 5 bit 2) is kept.
+    battery_preheat_fill(f.data);
 
     esp_err_t err = can_frame_send(BUS, "UI_tripPlanning", &f);
 
