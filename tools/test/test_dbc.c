@@ -11,6 +11,7 @@
 
 #include "dbc.h"
 #include "can_manager.h"
+#include "battery_preheat.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -240,6 +241,19 @@ int main(void)
         CHECK(can_follow_due("UI_chargeRequest", &st), "then right after it: due");
         can_follow_t none = {0};
         CHECK(can_follow_due("EPBR_internalStatus", &none), "never seen: due at once");
+    }
+
+    // 11b. Battery preheat: the car's idle 0x347 with the precondition fields set is the frame
+    //      the car sends itself for the app's "Precondition for Fast Charging" (2026-12-16).
+    {
+        uint8_t d[8] = { 0x00, 0x7F, 0xFF, 0x80, 0xFF, 0x03, 0x00, 0x80 };
+        const uint8_t want[8] = { 0xA0, 0x50, 0xAC, 0x80, 0xFF, 0x07, 0x00, 0x80 };
+        battery_preheat_fill(d);
+        CHECK(memcmp(d, want, 8) == 0, "preheat 0x347 = A0 50 AC 80 FF 07 00 80");
+        const uint8_t idle[8] = { 0x00, 0x7F, 0xFF, 0x80, 0xFF, 0x03, 0x00, 0x80 };
+        const uint8_t nav[8] = { 0xAE, 0x50, 0xC8, 0x28, 0xFF, 0x03, 0x00, 0x80 };   // car navigating to a Supercharger
+        CHECK(!battery_preheat_car_navigating(idle) && !battery_preheat_car_navigating(want), "idle and app frames: no nav");
+        CHECK(battery_preheat_car_navigating(nav), "the car's own nav frame: leave it alone");
     }
 
     // 12. Every message the DashKit sends beside the car's frames has a period.
