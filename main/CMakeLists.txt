@@ -48,6 +48,7 @@ idf_component_register(
         "automation/climate_keep.c"
         "automation/sport_kickdown.c"
         "automation/signal_off.c"
+        "automation/ap_reengage.c"
         "automation/ac_swing.c"
         "ble/ble_server.c"
         "ble/ble_ota.c"
