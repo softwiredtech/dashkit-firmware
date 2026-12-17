@@ -6964,19 +6964,22 @@ BO_ 1011 UI_odo: 3 CH
  SG_ UI_odometer: 0|24@1+ (0.1,0) [0|0] "km" X
 
 BO_ 820 UI_powertrainControl: 8 VEH
- SG_ UI_creepTorque: 34|1@1+ (1,0) [0|0] "" X
- SG_ UI_limitMode: 32|2@1+ (1,0) [0|0] "" X
- SG_ UI_motorOnMode: 35|2@1+ (1,0) [0|0] "" X
- SG_ UI_pedalMap: 5|2@1+ (1,0) [0|0] "" X
- SG_ UI_powertrainControlChecksum: 56|8@1+ (1,0) [0|0] "" X
- SG_ UI_powertrainControlCounter: 52|4@1+ (1,0) [0|0] "" X
- SG_ UI_regenTorqueMax: 24|8@1+ (0.5,0) [0|0] "%" X
- SG_ UI_speedLimit: 16|8@1+ (1,50) [0|0] "kph" X
  SG_ UI_systemPowerLimit: 0|5@1+ (20,20) [0|0] "kW" X
- SG_ UI_systemTorqueLimit: 8|6@1+ (100,4000) [0|0] "Nm" X
- SG_ UI_trackModeRequest: 42|2@1+ (1,0) [0|0] "" X
- SG_ UI_wasteMode: 37|2@1+ (1,0) [0|0] "" X
- SG_ UI_wasteModeRegenLimit: 40|2@1+ (1,0) [0|0] "" X
+ SG_ UI_pedalMap: 5|2@1+ (1,0) [0|0] "" X
+ SG_ UI_enableRegenBackfill: 7|1@1+ (1,0) [0|0] "" X
+ SG_ UI_systemTorqueLimit: 8|6@1+ (150,1000) [0|0] "Nm" X
+ SG_ UI_closureConfirmed: 14|2@1+ (1,0) [0|0] "" X
+ SG_ UI_regenTorqueMax: 16|5@1+ (5,0) [0|100] "%" X
+ SG_ UI_limitMode: 21|2@1+ (1,0) [0|0] "" X
+ SG_ UI_factoryCustomerDrivingModeReq: 23|1@1+ (1,0) [0|0] "" X
+ SG_ UI_motorOnMode: 24|2@1+ (1,0) [0|0] "" X
+ SG_ UI_stoppingMode: 26|2@1+ (1,0) [0|0] "" X
+ SG_ UI_DIAppSliderDebug: 28|2@1+ (1,0) [0|0] "" X
+ SG_ UI_speedLimit: 32|12@1+ (0.1,0) [0|0] "kph" X
+ SG_ UI_enableSmartShift: 44|2@1+ (1,0) [0|0] "" X
+ SG_ UI_navVehParallelToRdCanContinue: 48|2@1+ (1,0) [0|0] "" X
+ SG_ UI_powertrainControlCounter: 52|4@1+ (1,0) [0|0] "" X
+ SG_ UI_powertrainControlChecksum: 56|8@1+ (1,0) [0|0] "" X
 
 BO_ 499 UI_presentPhoneKey1Info: 8 VEH
  SG_ UI_presentPhoneKey1SHA1: 10|54@1+ (1024,0) [0|0] "" X
@@ -11068,16 +11071,16 @@ VAL_ 79 UI_gpsAccuracy 127 "SNA";
 
 VAL_ 1011 UI_odometer 16777215 "SNA";
 
-VAL_ 820 UI_creepTorque 0 "OFF" 1 "ON";
-VAL_ 820 UI_limitMode 0 "NORMAL" 1 "VALET" 2 "FACTORY";
+VAL_ 820 UI_closureConfirmed 0 "NONE" 1 "FRUNK" 2 "PROX" 3 "TRUNK";
+VAL_ 820 UI_enableSmartShift 0 "OFF" 1 "ENABLED_P" 2 "ENABLED_P_R_D";
+VAL_ 820 UI_limitMode 0 "NORMAL" 1 "VALET" 2 "FACTORY" 3 "SERVICE";
 VAL_ 820 UI_motorOnMode 0 "NORMAL" 1 "FRONT_ONLY" 2 "REAR_ONLY";
+VAL_ 820 UI_navVehParallelToRdCanContinue 0 "SNA" 1 "FALSE" 2 "TRUE";
 VAL_ 820 UI_pedalMap 0 "CHILL" 1 "SPORT" 2 "PERFORMANCE";
-VAL_ 820 UI_speedLimit 255 "SNA";
+VAL_ 820 UI_speedLimit 511 "SNA";
+VAL_ 820 UI_stoppingMode 0 "STANDARD" 1 "CREEP" 2 "HOLD";
 VAL_ 820 UI_systemPowerLimit 31 "SNA";
 VAL_ 820 UI_systemTorqueLimit 63 "SNA";
-VAL_ 820 UI_trackModeRequest 0 "IDLE" 1 "ON" 2 "OFF";
-VAL_ 820 UI_wasteMode 0 "NONE" 1 "PARTIAL" 2 "FULL";
-VAL_ 820 UI_wasteModeRegenLimit 0 "MAX" 1 "30A" 2 "10A" 3 "0A";
 
 VAL_ 698 UI_radarTargetDx 255 "NO_OBJECT";
 VAL_ 698 UI_radarTargetDxEnd 255 "NO_OBJECT";

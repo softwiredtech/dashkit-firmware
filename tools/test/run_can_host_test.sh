@@ -36,7 +36,7 @@ cc -std=gnu11 -Wall -Wextra -Werror "${SAN[@]}" "${INC[@]}" \
 "${OUT}/test_can_stream"
 
 echo "==> Regen limit"
-# The log shim compiles the log calls away, leaving TAG and log arguments unused.
+# The log shim compiles the log calls away. TAG and the log arguments are then unused.
 cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter "${SAN[@]}" "${INC[@]}" \
    -I "${REPO_ROOT}/main/controls" -I "${REPO_ROOT}/main/automation" \
    "${SCRIPT_DIR}/test_regen_limit.c" \

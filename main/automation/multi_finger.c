@@ -14,6 +14,12 @@
 
 static const char *TAG = "multi_finger";
 
+#if CONFIG_DASHKIT_REGEN_CYCLE_FINGERS && \
+    (CONFIG_DASHKIT_REGEN_CYCLE_FINGERS < MULTI_FINGER_MIN_FINGERS || \
+     CONFIG_DASHKIT_REGEN_CYCLE_FINGERS > MULTI_FINGER_MAX_FINGERS)
+#error "CONFIG_DASHKIT_REGEN_CYCLE_FINGERS must be 0 or 3..5. A tap with fewer than 3 fingers never fires."
+#endif
+
 #define BUS  1
 
 // Persist the bound actions so they survive a reboot/power-cycle even before the

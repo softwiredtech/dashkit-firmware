@@ -133,6 +133,19 @@ esp_err_t can_manager_send(uint8_t bus_id, const can_frame_t *frame)
     return ESP_ERR_NOT_FOUND;
 }
 
+esp_err_t can_manager_push_status(uint32_t id, const uint8_t *data, uint8_t len)
+{
+    if (!s_rx_queue) return ESP_ERR_INVALID_STATE;
+    if (!data || len > 8) return ESP_ERR_INVALID_ARG;
+    can_tagged_frame_t f = { 0 };
+    f.bus_id = CAN_STATUS_BUS_ID;
+    f.frame.id = id;
+    f.frame.dlc = len;
+    memcpy(f.frame.data, data, len);
+    f.timestamp_us = (uint32_t)esp_timer_get_time();
+    return xQueueSend(s_rx_queue, &f, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t can_manager_inject(const can_tagged_frame_t *frame)
 {
     if (!s_rx_queue) return ESP_ERR_INVALID_STATE;

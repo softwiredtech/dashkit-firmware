@@ -119,7 +119,6 @@ static void start_injection(double pedal_pct)
         ESP_LOGI(TAG, "pedal %.0f%% but car already in SPORT -- nothing to do", pedal_pct);
         return;
     }
-    dbc_counter_seed_from_bus(PT_BUS, PT_MSG);
     s_baseline = (int)map;
     s_active = true;
     ESP_LOGW(TAG, "START injection: pedal %.0f%% >= %u%%, car map=%d -> SPORT",
@@ -222,10 +221,11 @@ static void inject_task(void *arg)
     dbc_msg_t m = dbc_msg(PT_MSG);
     dbc_sig_t sig_map = dbc_sig(m, PT_SIG);
     uint32_t count = 0;
-    can_follow_t follow = { 0 };
 
     while (true) {
-        if (s_active && can_follow_due(PT_MSG, &follow)) {
+        // pt_frame_due is shared with the regen limit, so the two senders
+        // never both follow the same car frame.
+        if (s_active && pt_frame_due()) {
             can_frame_t f;
             if (can_frame_live(PT_BUS, PT_MSG, &f) != ESP_OK) {
                 stop_injection("live frame lost");
@@ -242,7 +242,6 @@ static void inject_task(void *arg)
             }
         } else if (!s_active) {
             count = 0;
-            follow = (can_follow_t){ 0 };
         }
         vTaskDelay(pdMS_TO_TICKS(INJECT_MS));
     }

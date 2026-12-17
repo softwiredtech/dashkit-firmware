@@ -57,7 +57,7 @@ menu "DashKit"
             steps the regen limit: 0 % -> 25 % -> 50 % -> 75 % -> car default.
             This binding replaces the app binding for the same finger count.
             The limit resets when the car shifts to P. 0 disables the
-            binding. Not confirmed on a car: test on a closed area first.
+            binding. The values 1 and 2 stop the build.
 
     config DASHKIT_LISTEN_ONLY
         bool "Listen-only build (never transmit on the CAN buses)"
