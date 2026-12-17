@@ -75,3 +75,9 @@ CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 
 # Flash size
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# BLE message buffers. NimBLE takes all buffers for notifications and answers
+# from pool 1, and never from pool 2. The default (12 + 24) lets the CAN stream
+# use up pool 1 on a slow link.
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=36
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=6

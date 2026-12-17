@@ -912,6 +912,38 @@ esp_err_t ble_server_start(void)
     return ESP_OK;
 }
 
+// The CAN stream can produce data faster than a slow link takes it. Keep this
+// many message buffers free for the host. Without a free buffer, NimBLE does
+// not answer a request, and the peer closes the link after 30 s.
+// NimBLE takes all these buffers from msys pool 1. It does not fall back to
+// pool 2, so the free buffers of pool 2 do not count.
+#define NOTIFY_RESERVED_BUFS   12
+
+static int bufs_free(void)
+{
+    return os_msys_num_free() - CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT;
+}
+
+#define NOTIFY_DROP_REPORT_S   5
+
+// Called by the CAN -> BLE task only.
+static bool notify_has_room(void)
+{
+    static uint32_t dropped = 0;
+    static uint32_t reported_s = 0;
+    if (bufs_free() >= NOTIFY_RESERVED_BUFS) {
+        return true;
+    }
+    dropped++;
+    uint32_t t = now_s();
+    if (t - reported_s >= NOTIFY_DROP_REPORT_S) {
+        ESP_LOGW(TAG, "BLE link too slow: dropped %lu CAN packets", (unsigned long)dropped);
+        dropped = 0;
+        reported_s = t;
+    }
+    return false;
+}
+
 esp_err_t ble_server_notify(const uint8_t *data, size_t len)
 {
     // Pause CAN notifications during OTA to avoid BLE congestion
@@ -924,6 +956,9 @@ esp_err_t ble_server_notify(const uint8_t *data, size_t len)
         return ESP_ERR_INVALID_STATE;
     }
 
+    if (!notify_has_room()) {
+        return ESP_ERR_NO_MEM;
+    }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
     if (!om) {
         return ESP_ERR_NO_MEM;
