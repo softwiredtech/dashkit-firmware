@@ -62,8 +62,6 @@ jobs:
         run: |
           . ./esp-idf/export.sh
           idf.py build
-          idf.py -B build-tesla -D SDKCONFIG=build-tesla/sdkconfig \
-            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.tesla" build
           ccache -s
 
       - name: Upload firmware binary
