@@ -1,0 +1,4 @@
+# Tesla BLE vehicle-command client build: overlay on sdkconfig.defaults.
+#   idf.py -B build-tesla -D SDKCONFIG=build-tesla/sdkconfig \
+#     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.tesla" build
+CONFIG_DASHKIT_TESLA_BLE=y
