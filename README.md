@@ -153,7 +153,7 @@ Options under `idf.py menuconfig` → **DashKit**:
 
 | Option | Default | |
 |--------|---------|---|
-| `CONFIG_DASHKIT_TESLA_BLE` | y | Tesla BLE vehicle-command client |
+| `CONFIG_DASHKIT_TESLA_BLE` | n | Tesla BLE vehicle-command client (build with the `sdkconfig.tesla` overlay) |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
 | `CONFIG_DASHKIT_WIFI` | n | WiFi mode with the Scan My Tesla stream (replaces BLE while on; entered from the app) |

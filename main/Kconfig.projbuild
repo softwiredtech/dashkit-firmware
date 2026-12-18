@@ -12,12 +12,11 @@ menu "DashKit"
         bool "Tesla BLE vehicle-command client"
         depends on BT_ENABLED && BT_NIMBLE_ENABLED
         select BT_NIMBLE_ROLE_CENTRAL
-        default y
+        default n
         help
             Adds the Tesla BLE vehicle-command client (connect, VCSEC
             handshake, persistent GET_STATUS poll) driven entirely from the
-            phone app. Disabling removes the tesla/ modules and the BLE
-            central role from the build.
+            phone app. Build with the sdkconfig.tesla overlay to enable it.
 
     config DASHKIT_BTHOME
         bool "BTHome button listener (Shelly BLU)"

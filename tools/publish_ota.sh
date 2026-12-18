@@ -47,6 +47,22 @@ if [[ ! -f "$BIN" ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Refuse a build with the Tesla BLE client compiled in. ALLOW_TESLA_BLE=1 overrides.
+require_no_tesla_ble() {
+  local header="$(dirname "$1")/config/sdkconfig.h"
+  [[ "${ALLOW_TESLA_BLE:-}" == "1" ]] && return 0
+  if [[ ! -f "$header" ]]; then
+    echo "cannot tell if $1 has the Tesla BLE client: no ${header}" >&2
+    exit 1
+  fi
+  if grep -q '^#define CONFIG_DASHKIT_TESLA_BLE 1$' "$header"; then
+    echo "$1 has the Tesla BLE client compiled in (CONFIG_DASHKIT_TESLA_BLE=y)." >&2
+    echo "Turn it off in that build's sdkconfig and rebuild, or set ALLOW_TESLA_BLE=1." >&2
+    exit 1
+  fi
+}
+require_no_tesla_ble "$BIN"
 RO_DIR="${ROOT}/build-listen-only"
 RO_BIN="${RO_DIR}/dashkit-firmware.bin"
 
@@ -61,6 +77,7 @@ if ! grep -q '^CONFIG_DASHKIT_LISTEN_ONLY=y$' "${RO_DIR}/sdkconfig"; then
   echo "listen-only build is not listen-only (check ${RO_DIR}/sdkconfig)" >&2
   exit 1
 fi
+require_no_tesla_ble "$RO_BIN"
 
 # publish <prefix> <bin> <bin-name> <manifest-path> <notes>
 publish() {
