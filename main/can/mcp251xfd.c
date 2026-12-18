@@ -56,6 +56,7 @@ static const char *TAG = "mcp251xfd";
 #define C1CON_OPMOD_SHIFT   21
 #define C1CON_OPMOD_MASK    (0x7 << C1CON_OPMOD_SHIFT)
 #define C1CON_TXQEN         (1 << 20)
+#define C1CON_RTXAT         (1 << 16)  // FIFOCON.TXAT limits retries (3 on the TX FIFO)
 #define C1CON_STEF          (1 << 19)
 #define C1CON_ISOCRCEN      (1 << 5)
 #define C1CON_PXEDIS        (1 << 6)
@@ -429,6 +430,10 @@ static void overflow_report_cb(void *arg)
                  (unsigned long)now.rx_bad_status,
                  (unsigned long)now.rx_desync, (unsigned long)now.spi_errors);
     }
+    if (now.tx_aborted != was->tx_aborted) {
+        ESP_LOGW(TAG, "bus%u: %lu tx dropped after 3 retries (%lu since boot)", ctx->bus_id,
+                 (unsigned long)(now.tx_aborted - was->tx_aborted), (unsigned long)now.tx_aborted);
+    }
     ctx->stats_reported = now;
 }
 
@@ -521,6 +526,7 @@ static esp_err_t iface_init(can_interface_t *self)
     con &= ~C1CON_PXEDIS;  // Allow protocol exception (graceful CAN FD handling)
     con &= ~C1CON_STEF;    // Disable TEF
     con &= ~C1CON_TXQEN;   // Disable TXQ, we use FIFO 2 for TX
+    con |= C1CON_RTXAT;    // TX FIFO: 3 retries per frame, not unlimited
     write_reg32(ctx, REG_C1CON, con);
 
     // Configure FIFOs and filters
