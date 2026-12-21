@@ -14,10 +14,10 @@ Run from the repo root. Use the pinned `esp-idf` submodule. On a fresh checkout 
 idf.py build
 ```
 
-`idf.py menuconfig` → DashKit changes the local `sdkconfig`. Shared defaults are in `sdkconfig.defaults`. Feature options are in `main/Kconfig.projbuild`. The default build enables USB capture and disables Tesla BLE, BTHome, Wi-Fi and listen-only mode.
+`idf.py menuconfig` → DashKit changes the local `sdkconfig`. Shared defaults are in `sdkconfig.defaults`. Feature options are in `main/Kconfig.projbuild`. The default build includes USB capture and Wi-Fi support. It disables Tesla BLE, BTHome and listen-only mode.
 
 - For Tesla BLE, use the separate build command in [sdkconfig.tesla](sdkconfig.tesla).
-- For Wi-Fi, follow the [Scan My Tesla build instructions](README.md#building-with-scan-my-tesla-support).
+- For [Scan My Tesla](README.md#scan-my-tesla), use the default build. DashKit starts in BLE mode until the app requests Wi-Fi.
 - Add each new `.c` file to the `CMakeLists.txt` for its component.
 - If an optional feature changes, check the build with the feature on and off.
 

@@ -49,7 +49,7 @@ menu "DashKit"
 
     config DASHKIT_WIFI
         bool "WiFi access point with the Scan My Tesla stream"
-        default n
+        default y
         help
             DashKit's own WPA2 access point (SSID DashKit-XXXX, 192.168.4.1)
             and a CANserver-compatible Panda UDP server on port 1338, which
@@ -58,8 +58,7 @@ menu "DashKit"
             on: the app turns it on (app channel command 0x10), DashKit
             reboots into WiFi mode, and it reboots back into BLE once no WiFi
             client has been connected for 5 minutes.
-            Build with the sdkconfig.wifi overlay, which also sizes the WiFi
-            stack down to fit next to BLE.
+            sdkconfig.defaults sizes the WiFi stack down to fit next to BLE.
 
     config DASHKIT_WIFI_DEFAULT_PASSWORD
         string "WiFi AP password for a device the app has not configured"

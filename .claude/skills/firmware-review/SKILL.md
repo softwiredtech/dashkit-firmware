@@ -28,7 +28,8 @@ For a diff, trace changed behavior from producer to consumers, including the fea
 - Trace `can_to_ble_task` → `build_ble_packet` → `ble_server_notify`. Hold CAN at the default MTU; check a smaller negotiated MTU as well as 512. Each packet must fit `ATT_MTU - 3` and count only whole `[timestamp_us LE32, bus, id LE32, length, data]` records. Classic CAN payloads are at most eight bytes.
 - In `main/usb/`, check idle text logs → START/READY → framed CAN and logs → STOP or keepalive timeout → text. Preserve the session generation, nonblocking queue, per-bus sequence **before** enqueue, and separate queue-drop and hardware-overflow counts. An overflow event isn't an exact lost-frame count.
 - USB uses controller RX time mapped to uptime (`mcp251xfd_rx_clock.h`) with an ESP timer fallback. Check clock wrap, COBS delimiters, CRC and bounds against `test_usb_protocol.c` and `test_can_stream.c`. USB input controls capture only. Also build with USB streaming off when changing the shared driver.
-- For the `sdkconfig.wifi` build, check the reboot into Wi-Fi mode and the return to BLE after the idle timeout. Check that vehicle bus `1` maps to Panda bus `0` and chassis bus `0` maps to Panda bus `1`. Check that the stream stays read-only.
+- Check that the default build sets `CONFIG_DASHKIT_WIFI=y` and starts in BLE mode. Check the restart into Wi-Fi mode on request. Check the return to BLE after five minutes without a Wi-Fi client.
+- Check that vehicle bus `1` maps to Panda bus `0` and chassis bus `0` maps to Panda bus `1`. Check that the stream stays read-only.
 
 ## 4. Car BLE, buttons and protocol
 
