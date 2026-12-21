@@ -15,7 +15,7 @@ INC=(-I "${SCRIPT_DIR}/shim" -I "${REPO_ROOT}/main/can" -I "${REPO_ROOT}/main/ca
 SAN=(-fsanitize=address,undefined -fno-sanitize-recover=all -g)
 
 echo "==> DBC engine"
-cc -std=gnu11 "${INC[@]}" \
+cc -std=gnu11 "${INC[@]}" -I "${REPO_ROOT}/main/controls" \
    "${SCRIPT_DIR}/test_dbc.c" \
    "${REPO_ROOT}/main/can/dbc/dbc.c" \
    "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
