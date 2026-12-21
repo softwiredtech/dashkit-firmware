@@ -7,4 +7,4 @@ dependencies.lock
 .DS_Store
 .idea/
 .cache
-CLAUDE.md
+tools/.venv/
