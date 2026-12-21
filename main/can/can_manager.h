@@ -28,8 +28,8 @@ esp_err_t can_manager_inject(const can_tagged_frame_t *frame);
 // them from car frames. Apps that do not know them ignore them.
 #define CAN_STATUS_BUS_ID         0xDA
 // Regen limit. data[0]: 0..100 = limit in percent, 0xFF = car default.
-// data[1]: 1 = a limit can be selected, 0 = the drive system is asleep and
-// DashKit refuses a selection. Firmware before 0.3.3-rc6 sends only data[0].
+// data[1]: selectable now (fresh R/N/D and compatible live frame).
+// data[2]: supported SET opcode, or 0 on builds without a verified layout.
 #define CAN_STATUS_REGEN_LIMIT_ID 0x7DA
 
 // Queue a status frame for the app. The app CAN filter does not apply.

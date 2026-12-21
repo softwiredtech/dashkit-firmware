@@ -2,27 +2,9 @@
 // frame. At 0 % only the friction brakes stop the car. Use it to burnish new
 // pads, so that salted brakes do not seize, or on very slippery roads.
 //
-// Frame layout: car firmware 2022.45.15 and later moved UI_regenTorqueMax to
-// bits 16-20 in 5 % steps (tm3diag, talas9 DBC for 2026.26.6.5, a live capture
-// by wattline). The 2021 position, bits 24-31, now holds UI_motorOnMode and
-// UI_stoppingMode. pt_layout_ok checks each car frame, and the module injects
-// only when the frame matches the new layout.
-//
-// Behavior:
-// - Car default at every boot. The selected limit is not saved.
-// - Injects only in R, N or D. A limit set in P waits for the car to leave P.
-// - Goes back to the car default when the car shifts to P, like a reset when
-//   the driver leaves.
-// - Goes back to the car default when DI_systemStatus stops (car asleep or
-//   bus lost), also for a limit set in P.
-// - While DI_systemStatus is silent, a new limit is refused, because the rule
-//   above would reset it at once. The report tells the app, so that the app can
-//   disable the selection.
-// - A DI_gear value that is not P, R, N or D (INVALID, SNA) keeps the last
-//   state. One bad frame does not drop the limit.
-// - Injects only while the car sends UI_powertrainControl. It never sends a
-//   stale copy of the frame.
-// - Injects only while the car frame passes pt_layout_ok.
+// A limit requires a known layout, fresh R/N/D data and a valid frame.
+// The firmware rejects requests in Park.
+// - Never sends a stale copy of UI_powertrainControl.
 // - Never asks for more regen than the car itself sends (cold pack limits).
 // - When the limit goes up while the car moves, ramps over RAMP_UP_MS, so a large
 //   step of regen does not hit a slippery road at once. Lower limits apply
@@ -37,6 +19,10 @@
 // ramp state.
 
 #include "regen_limit.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#include <stdatomic.h>
 
 #include "automation.h"
 #include "can_manager.h"
@@ -85,14 +71,12 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 // Guarded by s_lock. Plain reads of s_limit_pct outside the lock are for logs
 // and status only.
-static volatile int s_limit_pct = LIMIT_NONE;  // selected limit
-static bool         s_was_driving = false;     // in R/N/D since the limit was set
+static _Atomic int s_limit_pct = LIMIT_NONE;  // selected limit
 static int64_t      s_ramp_start_us = 0;       // 0 = no ramp
 static int          s_ramp_from_raw = -1;
 
 // Written by the inject task only.
-static volatile int s_out_raw = -1;            // value injected now, -1 = idle
-static bool         s_driving = false;         // last gear state: R, N or D
+static _Atomic int s_out_raw = -1;            // value injected now, -1 = idle
 static int          s_status_sent = -2;        // last reported limit, -2 = none yet
 static int          s_selectable_sent = -1;    // last reported "can select", -1 = none yet
 static int64_t      s_status_sent_us = 0;
@@ -100,21 +84,27 @@ static int          s_layout_state = -1;       // last pt_layout_ok result, -1 =
 
 // Set by the vehicle control task after a refused selection, so that the app
 // gets a report at once. Cleared by the inject task.
-static volatile bool s_status_now = false;
+static _Atomic bool s_status_now = false;
 
 // One follow state for both senders of UI_powertrainControl (this module and
 // sport kick-down), so that at most one injected frame follows each car frame.
 static portMUX_TYPE s_pt_lock = portMUX_INITIALIZER_UNLOCKED;
 static can_follow_t s_pt_follow;
 
-bool pt_layout_ok(const uint8_t *data)
+#define SPEED_LIMIT_UNSET 0x1FF  // UI_speedLimit, bits 32–43 in the new layout.
+#ifdef CONFIG_DASHKIT_REGEN_LAYOUT_2022_45
+#define REGEN_SET_OPCODE VC_CMD_REGEN_LIMIT_SET
+#else
+#define REGEN_SET_OPCODE 0
+#endif
+
+bool pt_layout_ok(const can_frame_t *frame)
 {
-    // UI_regenTorqueMax (16|5) is 0..20. Bits 30-31 are never both set: on
-    // 2022-2025 firmware they hold UI_stoppingMode (0..2), on 2026 firmware
-    // they are not used. A 2021-layout frame fails one of the two checks: its
-    // byte 2 is UI_speedLimit (SNA 255) and its byte 3 is UI_regenTorqueMax
-    // (100 % = 0xC8).
-    return (data[2] & 0x1F) <= REGEN_RAW_MAX && (data[3] & 0xC0) != 0xC0;
+    if (REGEN_SET_OPCODE == 0 || frame->dlc != 8) return false;
+    const uint8_t *data = frame->data;
+    int speed_limit = data[4] | ((data[5] & 0x0F) << 8);
+    return (data[2] & 0x1F) <= REGEN_RAW_MAX && (data[3] & 0xC0) != 0xC0
+        && speed_limit == SPEED_LIMIT_UNSET;
 }
 
 bool pt_frame_due(void)
@@ -153,9 +143,6 @@ static bool set_limit_locked(int pct, int64_t now)
     } else {
         s_ramp_start_us = 0;
     }
-    if (s_limit_pct == LIMIT_NONE) {
-        s_was_driving = false;
-    }
     s_limit_pct = pct;
     return true;
 }
@@ -180,20 +167,6 @@ static void set_limit(int pct, const char *why)
     portEXIT_CRITICAL(&s_lock);
     if (changed) {
         log_limit(pct, why);
-    }
-}
-
-// Goes back to the car default. With only_if_driven, only if the car was in
-// R, N or D since the limit was set.
-static void reset_limit(bool only_if_driven, const char *why)
-{
-    int64_t now = esp_timer_get_time();
-    portENTER_CRITICAL(&s_lock);
-    bool changed = (!only_if_driven || s_was_driving)
-                && set_limit_locked(LIMIT_NONE, now);
-    portEXIT_CRITICAL(&s_lock);
-    if (changed) {
-        log_limit(LIMIT_NONE, why);
     }
 }
 
@@ -227,19 +200,43 @@ bool regen_limit_injecting(void)
     return s_out_raw >= 0;
 }
 
-void regen_limit_apply(uint8_t *data)
+// Never interpret a stale, truncated or unrecognized gear as a driving gear.
+static int current_gear(void)
 {
-    int out = s_out_raw;
-    if (out < 0 || !pt_layout_ok(data)) {
-        return;
+    can_frame_t frame;
+    if (!can_msg_fresh(GEAR_MSG, GEAR_MAX_AGE_MS)
+        || can_frame_live(GEAR_BUS, GEAR_MSG, &frame) != ESP_OK || frame.dlc != 8) {
+        return -1;
     }
-    dbc_pack(data, dbc_sig(dbc_msg(PT_MSG), PT_SIG), out);
+    return (int)dbc_unpack(frame.data, dbc_sig(dbc_msg(GEAR_MSG), GEAR_SIG));
 }
 
-// True while the car sends the gear. Without it, a limit resets at once.
-static bool gear_fresh(void)
+static bool in_drive_gear(int gear)
 {
-    return can_msg_fresh(GEAR_MSG, GEAR_MAX_AGE_MS);
+    return gear == GEAR_R || gear == GEAR_N || gear == GEAR_D;
+}
+
+static bool live_pt(can_frame_t *frame)
+{
+    return can_msg_fresh(PT_MSG, PT_MAX_AGE_MS)
+        && can_frame_live(PT_BUS, PT_MSG, frame) == ESP_OK;
+}
+
+static bool can_select(void)
+{
+    can_frame_t frame;
+    return REGEN_SET_OPCODE != 0 && in_drive_gear(current_gear()) && live_pt(&frame) && pt_layout_ok(&frame);
+}
+
+bool regen_limit_apply(can_frame_t *frame)
+{
+    int out = s_out_raw;
+    if (out < 0 || !pt_layout_ok(frame) || !in_drive_gear(current_gear())) return false;
+    // A newer frame can arrive between computing the ramp and either sender.
+    dbc_sig_t sig = dbc_sig(dbc_msg(PT_MSG), PT_SIG);
+    int cap = (int)dbc_unpack(frame->data, sig);
+    dbc_pack(frame->data, sig, out < cap ? out : cap);
+    return true;
 }
 
 // Reports the state to the app when it changed, after a refused selection, or
@@ -247,13 +244,12 @@ static bool gear_fresh(void)
 static void publish_status(int64_t now)
 {
     int limit = s_limit_pct;
-    int selectable = gear_fresh();
-    if (!s_status_now && limit == s_status_sent && selectable == s_selectable_sent
+    int selectable = can_select();
+    if (!atomic_exchange(&s_status_now, false) && limit == s_status_sent && selectable == s_selectable_sent
             && now - s_status_sent_us < STATUS_PERIOD_MS * 1000LL) {
         return;
     }
-    s_status_now = false;
-    uint8_t data[2] = { (uint8_t)(limit == LIMIT_NONE ? 0xFF : limit), (uint8_t)selectable };
+    uint8_t data[3] = { (uint8_t)(limit == LIMIT_NONE ? 0xFF : limit), (uint8_t)selectable, REGEN_SET_OPCODE };
     if (can_manager_push_status(CAN_STATUS_REGEN_LIMIT_ID, data, sizeof(data)) == ESP_OK) {
         s_status_sent = limit;
         s_selectable_sent = selectable;
@@ -267,28 +263,11 @@ static void publish_status(int64_t now)
 // Returns true if the gear allows injection.
 static bool update_gear(void)
 {
-    double gear_d;
-    bool fresh = gear_fresh()
-              && can_get(GEAR_BUS, GEAR_MSG, GEAR_SIG, &gear_d, false) == ESP_OK;
-    if (!fresh) {
-        s_driving = false;
-        reset_limit(false, "DI_systemStatus stopped");
-        return false;
+    int gear = current_gear();
+    if ((gear < 0 || gear == GEAR_P) && s_limit_pct != LIMIT_NONE) {
+        set_limit(LIMIT_NONE, gear == GEAR_P ? "shifted to P" : "gear unavailable");
     }
-    int gear = (int)gear_d;
-    if (gear == GEAR_R || gear == GEAR_N || gear == GEAR_D) {
-        s_driving = true;
-    } else if (gear == GEAR_P) {
-        s_driving = false;
-        reset_limit(true, "shifted to P");
-    }
-    // Other values (INVALID, SNA) keep the last state.
-    if (s_driving) {
-        portENTER_CRITICAL(&s_lock);
-        s_was_driving = true;
-        portEXIT_CRITICAL(&s_lock);
-    }
-    return s_driving;
+    return in_drive_gear(gear);
 }
 
 // The raw value to inject now, or -1 for none.
@@ -342,26 +321,27 @@ static void note_layout(bool ok, const uint8_t *d)
 static int next_out(int64_t now, int *car_raw)
 {
     bool driving = update_gear();
-    double car_d = 0;
     can_frame_t f;
-    bool pt_ok = can_msg_fresh(PT_MSG, PT_MAX_AGE_MS)
-              && can_frame_live(PT_BUS, PT_MSG, &f) == ESP_OK
-              && can_get(PT_BUS, PT_MSG, PT_SIG, &car_d, false) == ESP_OK;
+    bool pt_ok = live_pt(&f);
     if (pt_ok) {
-        pt_ok = pt_layout_ok(f.data);
+        pt_ok = pt_layout_ok(&f);
         note_layout(pt_ok, f.data);
     }
-    *car_raw = (int)car_d;
+    *car_raw = pt_ok ? (int)dbc_unpack(f.data, dbc_sig(dbc_msg(PT_MSG), PT_SIG)) : 0;
     return target_raw(*car_raw, driving && pt_ok, now);
 }
 
 static void inject_task(void *arg)
 {
     (void)arg;
-    dbc_sig_t sig = dbc_sig(dbc_msg(PT_MSG), PT_SIG);
     uint32_t count = 0;
 
     while (true) {
+        if (REGEN_SET_OPCODE == 0) {
+            publish_status(esp_timer_get_time());
+            vTaskDelay(pdMS_TO_TICKS(STATUS_PERIOD_MS));
+            continue;
+        }
         int car_raw;
         int out = next_out(esp_timer_get_time(), &car_raw);
 
@@ -377,16 +357,13 @@ static void inject_task(void *arg)
         // While sport kick-down injects, it packs our value into its frame.
         if (out >= 0 && !sport_kickdown_injecting() && pt_frame_due()) {
             can_frame_t f;
-            if (can_frame_live(PT_BUS, PT_MSG, &f) != ESP_OK) {
+            if (!live_pt(&f)) {
                 set_limit(LIMIT_NONE, "live frame lost");
-            } else if (!pt_layout_ok(f.data)) {
-                note_layout(false, f.data);
-            } else {
-                dbc_pack(f.data, sig, out);
+            } else if (regen_limit_apply(&f)) {
                 esp_err_t err = can_frame_send(PT_BUS, PT_MSG, &f);
                 if ((count++ % TX_LOG_EVERY) == 0) {
                     ESP_LOGI(TAG, "TX 0x334 regen=%d%% %02X %02X %02X %02X %02X %02X %02X %02X (%s)",
-                             out * PCT_PER_RAW, f.data[0], f.data[1], f.data[2], f.data[3],
+                             (f.data[2] & 0x1F) * PCT_PER_RAW, f.data[0], f.data[1], f.data[2], f.data[3],
                              f.data[4], f.data[5], f.data[6], f.data[7],
                              err == ESP_OK ? "ok" : "SEND-FAIL");
                 }
@@ -401,8 +378,6 @@ static void regen_limit_init(automation_t *self)
 {
     (void)self;
     s_limit_pct = LIMIT_NONE;
-    s_was_driving = false;
-    s_driving = false;
     s_out_raw = -1;
     s_ramp_start_us = 0;
     s_layout_state = -1;
@@ -416,8 +391,8 @@ static void regen_limit_on_config(automation_t *self, uint8_t opcode, uint16_t v
     if (opcode != VC_CMD_REGEN_LIMIT_SET && opcode != VC_CMD_REGEN_LIMIT_CYCLE) {
         return;
     }
-    if (!gear_fresh()) {
-        ESP_LOGW(TAG, "selection refused: no DI_systemStatus, drive system asleep");
+    if (!can_select()) {
+        ESP_LOGW(TAG, "selection refused: need fresh R/N/D and verified powertrain layout");
         s_status_now = true;
         return;
     }

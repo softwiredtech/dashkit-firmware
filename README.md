@@ -174,7 +174,13 @@ The WiFi build is described under [Building with Scan My Tesla support](#buildin
 
 ### Regen limit and the 0x334 layout
 
-The DBC uses the `UI_powertrainControl` (0x334) layout from vehicle firmware 2022.45.15 and later. `UI_regenTorqueMax` uses bits 16–20 at 5% per step (raw values 0–20). The old position, bits 24–31, now contains `UI_motorOnMode` and `UI_stoppingMode`. The regen limit sends 0x334 only if the car frame passes `pt_layout_ok` in `main/automation/regen_limit.c`.
+Car firmware 2022.45.15 and later uses bits 16–20 of `UI_powertrainControl` for `UI_regenTorqueMax`. Each step is 5% (raw values 0–20). Older firmware uses those bits for the speed limit. Bits 24–31 now contain `UI_motorOnMode` and `UI_stoppingMode`. The field ranges overlap. One frame cannot prove the layout.
+
+Regen limits are off by default. An enabled build also checks the frame length, field ranges and the unset speed limit code (511). The final frame sets the maximum permitted regen value.
+
+Enable `CONFIG_DASHKIT_REGEN_LAYOUT_2022_45` only for a vehicle with an independently checked layout. For a development build, specify a compatible project version, for example `idf.py -DPROJECT_VER=0.3.3-rc10 build`.
+
+DashPilot requires version 0.3.3 or a prerelease and the SET opcode `0x56` in status byte 2. Disabled builds report zero. SET and CYCLE (`0x55`) require fresh R, N or D data and a compatible frame. The firmware rejects requests in Park and does not accept `0x54` for regen.
 
 ## Web installer
 

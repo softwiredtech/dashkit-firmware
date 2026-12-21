@@ -231,7 +231,7 @@ static void inject_task(void *arg)
                 stop_injection("live frame lost");
             } else {
                 dbc_pack(f.data, sig_map, MAP_SPORT);
-                regen_limit_apply(f.data);  // keep an active regen limit
+                regen_limit_apply(&f);  // bound the override by this exact frame
                 esp_err_t err = can_frame_send(PT_BUS, PT_MSG, &f);
                 if ((count++ % TX_LOG_EVERY) == 0) {
                     ESP_LOGI(TAG, "TX 0x334 %02X %02X %02X %02X %02X %02X %02X %02X (%s)",

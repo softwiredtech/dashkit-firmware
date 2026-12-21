@@ -23,13 +23,15 @@ bool sport_kickdown_injecting(void) { return false; }
 static int g_status_count;
 static int g_status_value = -1;
 static int g_status_selectable = -1;
+static int g_status_opcode = -1;
 
 esp_err_t can_manager_push_status(uint32_t id, const uint8_t *data, uint8_t len)
 {
-    if (id == CAN_STATUS_REGEN_LIMIT_ID && len == 2) {
+    if (id == CAN_STATUS_REGEN_LIMIT_ID && len == 3) {
         g_status_count++;
         g_status_value = data[0];
         g_status_selectable = data[1];
+        g_status_opcode = data[2];
     }
     return ESP_OK;
 }
@@ -42,6 +44,10 @@ static void feed(uint8_t bus, const char *msg, const char *sig, int64_t raw)
     dbc_msg_t m = dbc_msg(msg);
     can_tagged_frame_t f = { 0 };
     can_frame_init(msg, &f.frame);
+    if (strcmp(msg, PT_MSG) == 0) {
+        f.frame.data[4] = 0xFF;
+        f.frame.data[5] = 1;
+    }
     dbc_pack(f.frame.data, dbc_sig(m, sig), raw);
     f.bus_id = bus;
     dbc_observe_frame(&f);
@@ -77,7 +83,7 @@ static int step(int car_raw)
     feed(PT_BUS, PT_MSG, PT_SIG, car_raw);
     int car;
     int out = next_out(esp_timer_get_time(), &car);
-    CHECK(car == car_raw);
+    if (REGEN_SET_OPCODE) CHECK(car == car_raw);
     s_out_raw = out;
     return out;
 }
@@ -92,17 +98,31 @@ int main(void)
     set_gear(GEAR_D);
     CHECK(step(20) == -1);
 
-    // Layout check: the 2022.45+ layout passes, 2021-layout frames fail.
-    {
-        uint8_t ok[8]     = { 0x1F, 0x3F, 0x14, 0x08, 0xFF, 0x01, 0x00, 0x00 };  // 2026, HOLD
-        uint8_t old_sna[8] = { 0x1F, 0x3F, 0xFF, 0xC8, 0x00, 0x00, 0x00, 0x00 }; // 2021, 100 %
-        uint8_t old_lim[8] = { 0x1F, 0x3F, 0x23, 0xC8, 0x00, 0x00, 0x00, 0x00 }; // 2021, 85 kph
-        uint8_t b_hold[8] = { 0x1F, 0x3F, 0x14, 0x80, 0x00, 0x00, 0x00, 0x00 };  // 2022-2025, HOLD
-        CHECK(pt_layout_ok(ok));
-        CHECK(pt_layout_ok(b_hold));
-        CHECK(!pt_layout_ok(old_sna));
-        CHECK(!pt_layout_ok(old_lim));
+    CHECK(VC_CMD_REGEN_LIMIT_SET == 0x56);
+    regen_limit_on_config(NULL, 0x54, 0);
+    CHECK(s_limit_pct == LIMIT_NONE);
+    publish_status(g_fake_time_us);
+    CHECK(g_status_opcode == REGEN_SET_OPCODE);
+    can_frame_t ok = { .dlc = 8, .data = {0x1F, 0x3F, 0x14, 0x08, 0xFF, 0x01} };
+    if (REGEN_SET_OPCODE == 0) {
+        CHECK(!pt_layout_ok(&ok));
+        CHECK(!g_status_selectable);
+        regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
+        regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_CYCLE, 0);
+        CHECK(s_limit_pct == LIMIT_NONE);
+        return g_fail;
     }
+    CHECK(pt_layout_ok(&ok));
+    CHECK(g_status_selectable == 1);
+    // A legacy speed limit of 85 km/h and 50% regen passed both old tests.
+    can_frame_t legacy = { .dlc = 8, .data = {0x1F, 0x3F, 0x23, 0x64} };
+    CHECK(!pt_layout_ok(&legacy));
+    legacy.data[2] = 0xFF;
+    legacy.data[3] = 0xC8;
+    CHECK(!pt_layout_ok(&legacy));
+    can_frame_t short_frame = ok;
+    short_frame.dlc = 7;
+    CHECK(!pt_layout_ok(&short_frame));
 
     // Cycle: 0 -> 25 -> 50 -> 75 -> car default.
     regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_CYCLE, 0);
@@ -143,11 +163,13 @@ int main(void)
     CHECK(step(20) == -1);
     CHECK(s_limit_pct == LIMIT_NONE);
 
-    // A limit set in P waits for R/N/D and survives P until then.
+    // Neither an app request nor a gesture in Park can arm the next drive.
     regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
-    CHECK(step(20) == -1);
-    CHECK(s_limit_pct == 0);
+    CHECK(s_limit_pct == LIMIT_NONE);
+    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_CYCLE, 0);
     set_gear(GEAR_R);
+    CHECK(step(20) == -1);
+    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
     CHECK(step(20) == 0);
 
     // A silent drive inverter resets to car default.
@@ -183,9 +205,10 @@ int main(void)
     regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
     CHECK(step(20) == 0);
     set_gear(7);
-    CHECK(step(20) == 0);
+    CHECK(step(20) == -1);
+    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_CYCLE, 0);
     set_gear(0);
-    CHECK(step(20) == 0);
+    CHECK(step(20) == -1);
     CHECK(s_limit_pct == 0);
     set_gear(GEAR_P);
     CHECK(step(20) == -1);
@@ -235,12 +258,8 @@ int main(void)
     g_fake_time_us += 900 * 1000;
     CHECK(sent_counter(15) == 0);
 
-    // A limit set in P, never driven, resets when DI_systemStatus stops.
     set_gear(GEAR_P);
     CHECK(step(20) == -1);
-    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
-    CHECK(step(20) == -1);
-    CHECK(s_limit_pct == 0);
     g_fake_time_us += (GEAR_MAX_AGE_MS + 1) * 1000;
     CHECK(!update_gear());
     CHECK(s_limit_pct == LIMIT_NONE);
@@ -259,16 +278,13 @@ int main(void)
     CHECK(s_limit_pct == LIMIT_NONE);
     publish_status(g_fake_time_us + 2000);
     CHECK(g_status_count == sent + 2);
-    // The gear is back, also in P: reported at once, and a limit can be set.
     set_gear(GEAR_P);
     publish_status(g_fake_time_us + 3000);
-    CHECK(g_status_count == sent + 3);
-    CHECK(g_status_selectable == 1);
-    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 0);
-    CHECK(s_limit_pct == 0);
+    CHECK(g_status_selectable == 0);
+    set_gear(GEAR_N);
     CHECK(step(20) == -1);
-    CHECK(s_limit_pct == 0);
-    regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 255);
+    publish_status(g_fake_time_us + 4000);
+    CHECK(g_status_selectable == 1);
 
     // A ramp that starts after the inject task read the time does not go
     // below its start value.
@@ -299,22 +315,19 @@ int main(void)
     CHECK(s_layout_state == 1);
     regen_limit_on_config(NULL, VC_CMD_REGEN_LIMIT_SET, 255);
 
-    // regen_limit_apply packs the active value into bits 16-20 only, and
-    // only into a frame that passes the layout check.
-    uint8_t data[8];
-    memset(data, 0x00, sizeof(data));
-    data[3] = 0x08;   // UI_stoppingMode HOLD
+    // The outgoing frame can be newer and colder than the ramp's input.
     s_out_raw = -1;
-    data[2] = 0x14;
-    regen_limit_apply(data);
-    CHECK(data[2] == 0x14);
+    CHECK(!regen_limit_apply(&ok));
     s_out_raw = 10;
-    regen_limit_apply(data);
-    CHECK(data[2] == 0x0A);
-    CHECK(data[3] == 0x08);
-    uint8_t old[8] = { 0x1F, 0x3F, 0xFF, 0xC8, 0, 0, 0, 0 };
-    regen_limit_apply(old);
-    CHECK(old[2] == 0xFF && old[3] == 0xC8);
+    CHECK(regen_limit_apply(&ok));
+    CHECK(ok.data[2] == 10 && ok.data[3] == 0x08);
+    ok.data[2] = 0xA4;
+    CHECK(regen_limit_apply(&ok));
+    CHECK(ok.data[2] == 0xA4);
+    CHECK(!regen_limit_apply(&legacy));
+    CHECK(!regen_limit_apply(&short_frame));
+    set_gear(GEAR_P);
+    CHECK(!regen_limit_apply(&ok));
 
     if (g_fail) {
         return 1;

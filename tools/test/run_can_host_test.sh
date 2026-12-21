@@ -37,13 +37,18 @@ cc -std=gnu11 -Wall -Wextra -Werror "${SAN[@]}" "${INC[@]}" \
 
 echo "==> Regen limit"
 # The log shim compiles the log calls away. TAG and the log arguments are then unused.
-cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter "${SAN[@]}" "${INC[@]}" \
-   -I "${REPO_ROOT}/main/controls" -I "${REPO_ROOT}/main/automation" \
-   "${SCRIPT_DIR}/test_regen_limit.c" \
-   "${REPO_ROOT}/main/can/dbc/dbc.c" \
-   "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
-   -lm -o "${OUT}/test_regen_limit"
-"${OUT}/test_regen_limit"
+for profile in default verified; do
+    flag=-UCONFIG_DASHKIT_REGEN_LAYOUT_2022_45
+    if [[ $profile == verified ]]; then flag=-DCONFIG_DASHKIT_REGEN_LAYOUT_2022_45=1; fi
+    echo "    $profile"
+    cc -std=gnu11 "$flag" -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter "${SAN[@]}" "${INC[@]}" \
+       -I "${REPO_ROOT}/main/controls" -I "${REPO_ROOT}/main/automation" \
+       "${SCRIPT_DIR}/test_regen_limit.c" \
+       "${REPO_ROOT}/main/can/dbc/dbc.c" \
+       "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
+       -lm -o "${OUT}/test_regen_limit"
+    "${OUT}/test_regen_limit"
+done
 
 echo "==> CAN filter"
 # -Wno-unused-variable: the log shim compiles the log calls away, leaving the module's TAG unused.
