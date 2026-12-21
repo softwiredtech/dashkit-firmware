@@ -23,6 +23,7 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 - 🌬️ Rear AC fan
 - 🔄 AC swing
 - 🔋 Battery preheat
+- ⚡ Regen limit: 0 %, 25 %, 50 % or 75 % of the car's regen, or the car default. Works in R, N and D. Resets in P, when the drive system sleeps, and on reboot.
 
 ## Automations
 
@@ -167,6 +168,16 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
 ```
 
 A build that starts in WiFi mode at power-on is described under [WiFi mode at power-on](#wifi-mode-at-power-on).
+
+### Regen limit and the 0x334 layout
+
+Car firmware 2022.45.15 and later uses bits 16–20 of `UI_powertrainControl` for `UI_regenTorqueMax`. Each step is 5% (raw values 0–20). Older firmware uses those bits for the speed limit. Bits 24–31 now contain `UI_motorOnMode` and `UI_stoppingMode`. The field ranges overlap. One frame cannot prove the layout.
+
+Regen limits are off by default. An enabled build also checks the frame length, field ranges and the unset speed limit code (511). The final frame sets the maximum permitted regen value.
+
+Enable `CONFIG_DASHKIT_REGEN_LAYOUT_2022_45` only for a vehicle with an independently checked layout. For a development build, specify a compatible project version, for example `idf.py -DPROJECT_VER=0.3.3-rc10 build`.
+
+DashPilot requires version 0.3.3 or a prerelease and the SET opcode `0x56` in status byte 2. Disabled builds report zero. SET and CYCLE (`0x55`) require fresh R, N or D data and a compatible frame. The firmware rejects requests in Park and does not accept `0x54` for regen.
 
 ## Web installer
 

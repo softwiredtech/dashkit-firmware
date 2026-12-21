@@ -47,6 +47,27 @@ menu "DashKit"
             framed capture stream on session start. The CAN controller mode and
             native transmit paths are unchanged.
 
+    config DASHKIT_REGEN_LAYOUT_2022_45
+        bool "Verified UI_powertrainControl layout (2022.45.15+) for regen limits"
+        default n
+        depends on !DASHKIT_LISTEN_ONLY
+        help
+            Enable this option only for a vehicle with an independently checked
+            0x334 layout. The legacy speed limit overlaps the new regen field.
+            One frame cannot identify the layout.
+
+    config DASHKIT_REGEN_CYCLE_FINGERS
+        depends on DASHKIT_REGEN_LAYOUT_2022_45
+        int "Finger count that cycles the regen limit (0 = none)"
+        range 0 5
+        default 0
+        help
+            A tap with this many fingers (3, 4 or 5) on the center screen
+            steps the regen limit: 0 % -> 25 % -> 50 % -> 75 % -> car default.
+            This binding replaces the app binding for the same finger count.
+            The limit resets when the car shifts to P. 0 disables the
+            binding. The values 1 and 2 stop the build.
+
     config DASHKIT_WIFI
         bool "WiFi access point with the Scan My Tesla stream"
         default y

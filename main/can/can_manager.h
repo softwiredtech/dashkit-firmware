@@ -23,6 +23,18 @@ esp_err_t can_manager_receive(can_tagged_frame_t *frame, uint32_t timeout_ms);
 // Inject a frame into the RX queue (for simulator use). Timestamps automatically.
 esp_err_t can_manager_inject(const can_tagged_frame_t *frame);
 
+// DashKit status frames: state the firmware reports to the app in the CAN
+// stream. They use a bus id that no CAN interface has, so the app can tell
+// them from car frames. Apps that do not know them ignore them.
+#define CAN_STATUS_BUS_ID         0xDA
+// Regen limit. data[0]: 0..100 = limit in percent, 0xFF = car default.
+// data[1]: selectable now (fresh R/N/D and compatible live frame).
+// data[2]: supported SET opcode, or 0 on builds without a verified layout.
+#define CAN_STATUS_REGEN_LIMIT_ID 0x7DA
+
+// Queue a status frame for the app. The app CAN filter does not apply.
+esp_err_t can_manager_push_status(uint32_t id, const uint8_t *data, uint8_t len);
+
 // Transmit a frame on the interface with the given bus_id.
 // Returns ESP_ERR_NOT_FOUND if no interface matches bus_id.
 esp_err_t can_manager_send(uint8_t bus_id, const can_frame_t *frame);
