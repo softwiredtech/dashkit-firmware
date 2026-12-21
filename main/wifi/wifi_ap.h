@@ -11,7 +11,7 @@
 // before a single client connects. So WiFi is a boot mode. The app turns it on
 // over BLE, DashKit saves that and reboots with WiFi instead of BLE, and once
 // no WiFi client has been connected for WIFI_AP_IDLE_TIMEOUT_MIN it reboots
-// back into BLE.
+// back into BLE. The request covers one boot: a power cycle also returns to BLE.
 
 #define WIFI_AP_PASSWORD_MIN      8
 #define WIFI_AP_PASSWORD_MAX      63
@@ -28,8 +28,8 @@ esp_err_t wifi_ap_run(void);
 esp_err_t wifi_ap_init(void);
 
 // BLE mode, from the app. `enable` saves the request and reboots into WiFi
-// mode. `password` (printable ASCII, 8..63 bytes, not NUL-terminated) replaces
-// the saved one; len 0 keeps it. Applied asynchronously, safe to call from the
-// BLE host task. ESP_ERR_INVALID_ARG for a bad password, ESP_ERR_INVALID_STATE
-// when enabling with no password saved.
+// mode for that one boot. `password` (printable ASCII, 8..63 bytes, not
+// NUL-terminated) replaces the saved one; len 0 keeps it. Applied
+// asynchronously, safe to call from the BLE host task. ESP_ERR_INVALID_ARG for
+// a bad password, ESP_ERR_INVALID_STATE when enabling with no password saved.
 esp_err_t wifi_ap_configure(bool enable, const char *password, size_t password_len);
