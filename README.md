@@ -43,32 +43,29 @@ DashPilot sends these commands to DashKit, and DashKit turns them into CAN frame
 
 ## Scan My Tesla
 
-> [!NOTE]
-> Experimental and not in the default build yet: DashPilot has no switch for it. See [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
-
 DashKit can stream to [Scan My Tesla](https://www.scanmytesla.com) over its own WiFi network, as a "WiFi CANserver". The stream is read-only and carries both buses in full. Confirmed working with Scan My Tesla on iOS.
 
-WiFi and BLE don't fit in the chip's RAM together, so WiFi is a separate mode: DashKit reboots into it with BLE off (no DashPilot, no Tesla BLE key; automations and gestures keep running), and reboots back into normal BLE mode once no WiFi client has been connected for 5 minutes.
+WiFi and BLE don't fit in the chip's RAM together, so WiFi is a separate mode: DashKit reboots into it with BLE off (no DashPilot, no Tesla BLE key; automations and gestures keep running), and reboots back into normal BLE mode once no WiFi client has been connected for 5 minutes. WiFi mode lasts for one boot: unplugging DashKit also brings it back in BLE mode.
 
-1. Switch DashKit to WiFi mode over the app channel (`APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`), which also sets the WiFi password. Until DashPilot can do this, set `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` at build time: the device then starts in WiFi mode whenever it is powered on.
+1. In DashPilot's settings, set a WiFi password and press **Start CAN server**. DashKit reboots into WiFi mode (app channel command `APP_CMD_WIFI_AP`, see `main/ble/ble_appchan.h`).
 2. Join the `DashKit-XXXX` network on the phone.
 3. In Scan My Tesla's settings, pick **CanServer/S3XY**, and on the CanServer tab enter the IP `192.168.4.1`.
 
 DashKit speaks CANserver's Panda UDP protocol on port 1338 (`main/wifi/smt_protocol.h`): the vehicle bus is bus 0 and the chassis bus is bus 1, as on a CANserver.
 
-### Building with Scan My Tesla support
+### WiFi mode at power-on
 
-Pick a WiFi password (8 to 63 characters), then build with the `sdkconfig.wifi` overlay into its own build directory:
+The default build stays in BLE mode until the app asks for WiFi. For a device with no app, pick a WiFi password (8 to 63 characters) and build it in:
 
 ```bash
 mkdir -p build-wifi
 echo 'CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD="choose-a-password"' > build-wifi/password.defaults
 idf.py -B build-wifi -D SDKCONFIG=build-wifi/sdkconfig \
-  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi;build-wifi/password.defaults" \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;build-wifi/password.defaults" \
   build flash monitor
 ```
 
-The device then starts in WiFi mode at power-on; the log shows `wifi_ap: AP "DashKit-XXXX" up`. After the 5-minute idle timeout it is back in BLE mode until the next power cycle. Leave the password file out to build a device that stays in BLE mode until the app asks for WiFi. To change either later, delete `build-wifi/sdkconfig` before rebuilding.
+The device then starts in WiFi mode at power-on; the log shows `wifi_ap: AP "DashKit-XXXX" up`. After the 5-minute idle timeout it is back in BLE mode until the next power cycle. To change the password later, delete `build-wifi/sdkconfig` before rebuilding.
 
 ## Interior ambient lighting
 
@@ -156,7 +153,7 @@ Options under `idf.py menuconfig` → **DashKit**:
 | `CONFIG_DASHKIT_TESLA_BLE` | n | Tesla BLE vehicle-command client (build with the `sdkconfig.tesla` overlay) |
 | `CONFIG_DASHKIT_BTHOME` | n | BTHome / Shelly BLU button listener |
 | `CONFIG_DASHKIT_BTHOME_ALLOWED` | "" | Comma-separated button addresses allowed to trigger controls (from the "BTHome device … seen" log line) |
-| `CONFIG_DASHKIT_WIFI` | n | WiFi mode with the Scan My Tesla stream (replaces BLE while on; entered from the app) |
+| `CONFIG_DASHKIT_WIFI` | y | WiFi mode with the Scan My Tesla stream (replaces BLE while on; entered from the app) |
 | `CONFIG_DASHKIT_WIFI_DEFAULT_PASSWORD` | "" | For builds with no app support: AP password, and WiFi mode at every power-on |
 | `CONFIG_DASHKIT_LISTEN_ONLY` | n | Listen-only build: the CAN controllers never transmit, ACK or send error frames; vehicle controls and automations are disabled |
 
