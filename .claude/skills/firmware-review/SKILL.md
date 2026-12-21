@@ -21,13 +21,14 @@ For a diff, trace changed behavior from producer to consumers, including the fea
 - Use the [CAN feature checklist](../can-feature/SKILL.md) for signal layout, dispatch, timing and NVS changes. Check cold boot, stale or short frames, wrong mux, NVS save failure and retry, disable during an action and manual override. Look for two features modifying the same frame (e.g. rear fan and climate keep both use `UI_hvacRequest`).
 - Check state shared across RX, timer, BLE and worker tasks. A flag alone doesn't protect a frame plus its timestamp. Host shims make locks no-ops. Look for waits, per-frame allocations or logging that could stall reception.
 
-## 3. Phone BLE and USB
+## 3. Phone BLE, USB and Wi-Fi
 
 - In `ble_server.c`, follow first pairing, bonded reconnect, a second phone, subscription changes and disconnect. iOS can restore encryption and subscriptions **before** CONNECT. Preserve `pending_connect`, the one-new-peer pairing window, NVS bond persistence and `update_active` selection.
 - Check active-link handling for the filter (`CADA0002`), controls (`CADA0004`) and app-channel commands (`CADA0201`). Pings are per connection and bypass the queue. Verify advertising resumes when a slot frees up and the default filter returns when the last slot is freed. Check both normal disconnect and stale-slot cleanup: only normal disconnect currently clears the filter.
 - Trace `can_to_ble_task` → `build_ble_packet` → `ble_server_notify`. Hold CAN at the default MTU; check a smaller negotiated MTU as well as 512. Each packet must fit `ATT_MTU - 3` and count only whole `[timestamp_us LE32, bus, id LE32, length, data]` records. Classic CAN payloads are at most eight bytes.
 - In `main/usb/`, check idle text logs → START/READY → framed CAN and logs → STOP or keepalive timeout → text. Preserve the session generation, nonblocking queue, per-bus sequence **before** enqueue, and separate queue-drop and hardware-overflow counts. An overflow event isn't an exact lost-frame count.
 - USB uses controller RX time mapped to uptime (`mcp251xfd_rx_clock.h`) with an ESP timer fallback. Check clock wrap, COBS delimiters, CRC and bounds against `test_usb_protocol.c` and `test_can_stream.c`. USB input controls capture only. Also build with USB streaming off when changing the shared driver.
+- For the `sdkconfig.wifi` build, check the reboot into Wi-Fi mode and the return to BLE after the idle timeout. Check that vehicle bus `1` maps to Panda bus `0` and chassis bus `0` maps to Panda bus `1`. Check that the stream stays read-only.
 
 ## 4. Car BLE, buttons and protocol
 

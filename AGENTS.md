@@ -14,7 +14,12 @@ Run from the repo root. Use the pinned `esp-idf` submodule. On a fresh checkout 
 idf.py build
 ```
 
-`idf.py menuconfig` → **DashKit** changes local `sdkconfig`. Shared defaults live in `sdkconfig.defaults`; feature gates live in `main/Kconfig.projbuild`. Tesla BLE and USB streaming default on, BTHome and listen-only off. Register new `.c` files explicitly in the owning `CMakeLists.txt`. Check both enabled and disabled builds when changing an optional feature.
+`idf.py menuconfig` → DashKit changes the local `sdkconfig`. Shared defaults are in `sdkconfig.defaults`. Feature options are in `main/Kconfig.projbuild`. The default build enables USB capture and disables Tesla BLE, BTHome, Wi-Fi and listen-only mode.
+
+- For Tesla BLE, use the separate build command in [sdkconfig.tesla](sdkconfig.tesla).
+- For Wi-Fi, follow the [Scan My Tesla build instructions](README.md#building-with-scan-my-tesla-support).
+- Add each new `.c` file to the `CMakeLists.txt` for its component.
+- If an optional feature changes, check the build with the feature on and off.
 
 Build listen-only separately. Reusing the normal `sdkconfig` can silently override the defaults:
 
@@ -29,6 +34,7 @@ grep '^CONFIG_DASHKIT_LISTEN_ONLY=y$' build-listen-only/sdkconfig
 ```sh
 bash tools/test/run_can_host_test.sh          # DBC, MCP251xFD chip model, app filter
 bash tools/test/run_usb_protocol_test.sh      # USB wire format
+bash tools/test/run_smt_protocol_test.sh      # Scan My Tesla wire format
 bash tools/test/run_tesla_crypto_test.sh      # known-answer vectors
 bash tools/test/run_tesla_session_test.sh     # session and protocol round trips
 bash tools/test/run_tesla_enrollment_test.sh  # key generation and enrollment message
