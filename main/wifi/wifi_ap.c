@@ -108,7 +108,6 @@ static void idle_check_cb(void *arg)
     (void)arg;
     if (s_clients > 0 || esp_timer_get_time() - s_idle_since_us < IDLE_TIMEOUT_US) return;
     ESP_LOGW(TAG, "no WiFi client for %d min, rebooting into BLE mode", WIFI_AP_IDLE_TIMEOUT_MIN);
-    save(false);
     esp_restart();
 }
 
@@ -153,11 +152,13 @@ esp_err_t wifi_ap_run(void)
     esp_err_t err = esp_bt_mem_release(ESP_BT_MODE_BLE);
     if (err != ESP_OK) ESP_LOGW(TAG, "BT memory release failed: %s", esp_err_to_name(err));
 
+    // The app's request is good for this boot only: any later boot is BLE.
+    save(false);
+
     err = ap_start();
     if (err != ESP_OK) {
         // Don't strand the device in a mode nothing can reach.
         ESP_LOGE(TAG, "AP start failed (%s), rebooting into BLE mode", esp_err_to_name(err));
-        save(false);
         esp_restart();
     }
     smt_server_start();
