@@ -106,7 +106,7 @@ typedef enum {
     // --- Regen limit (UI_powertrainControl 0x334, UI_regenTorqueMax) ---
     // Config only, not persisted. Resets when the car shifts to P.
     // value: 0..100 = regen limit in percent (0 = regen off), >100 = car default.
-    VC_CMD_REGEN_LIMIT_SET = 0x54,
+    VC_CMD_REGEN_LIMIT_SET = 0x56,  // 0x54 belongs to Autosteer re-engage.
     // Config only, not persisted. Steps 0 -> 25 -> 50 -> 75 -> car default.
     // value is ignored.
     VC_CMD_REGEN_LIMIT_CYCLE = 0x55,
