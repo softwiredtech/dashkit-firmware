@@ -166,7 +166,7 @@ idf.py -B build-listen-only -D SDKCONFIG=build-listen-only/sdkconfig \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build
 ```
 
-The WiFi build is described under [Building with Scan My Tesla support](#building-with-scan-my-tesla-support).
+A build that starts in WiFi mode at power-on is described under [WiFi mode at power-on](#wifi-mode-at-power-on).
 
 ## Web installer
 
