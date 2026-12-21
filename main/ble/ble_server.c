@@ -574,6 +574,10 @@ void ble_server_enter_pairing_mode(void)
 
 void ble_server_factory_reset(void)
 {
+    if (!s_conn_check_timer) {
+        ESP_LOGW(TAG, "Factory reset ignored: BLE is not running");
+        return;
+    }
     int rc = ble_store_clear();
     ESP_LOGW(TAG, "Factory reset: cleared BLE bonds (rc=%d)", rc);
 
