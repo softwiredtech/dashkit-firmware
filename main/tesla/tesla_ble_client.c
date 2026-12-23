@@ -349,14 +349,19 @@ static void client_task(void *arg)
     tesla_car_addr_t addr;
     char vin[32];
     uint64_t last_good_ms = 0;   // last successful status poll; 0 = never yet
+    bool waiting_logged = false;
 
     while (true) {
         if (!load_config(&key, &addr, vin)) {
             last_good_ms = 0;
-            ESP_LOGI(TAG, "no enrolled Tesla key/link yet; waiting for pairing");
+            if (!waiting_logged) {
+                ESP_LOGI(TAG, "no enrolled Tesla key/link yet; waiting for pairing");
+                waiting_logged = true;
+            }
             vTaskDelay(pdMS_TO_TICKS(NO_KEY_DELAY_S * 1000));
             continue;
         }
+        waiting_logged = false;
 
         // Re-assert our RX callback each connect: the pairing task owns the RX
         // path during enrollment and hands it back once a key exists. Drain any
