@@ -2,6 +2,7 @@
 // pedal is past the threshold in Drive.
 
 #include "automation.h"
+#include "regen_limit.h"
 #include "dbc.h"
 #include "vehicle_control.h"
 
@@ -49,6 +50,11 @@ static volatile bool s_active = false;
 static volatile int  s_baseline = -1;
 
 static void inject_task(void *arg);
+
+bool sport_kickdown_injecting(void)
+{
+    return s_active;
+}
 
 static void save_config(void)
 {
@@ -113,7 +119,6 @@ static void start_injection(double pedal_pct)
         ESP_LOGI(TAG, "pedal %.0f%% but car already in SPORT -- nothing to do", pedal_pct);
         return;
     }
-    dbc_counter_seed_from_bus(PT_BUS, PT_MSG);
     s_baseline = (int)map;
     s_active = true;
     ESP_LOGW(TAG, "START injection: pedal %.0f%% >= %u%%, car map=%d -> SPORT",
@@ -216,15 +221,17 @@ static void inject_task(void *arg)
     dbc_msg_t m = dbc_msg(PT_MSG);
     dbc_sig_t sig_map = dbc_sig(m, PT_SIG);
     uint32_t count = 0;
-    can_follow_t follow = { 0 };
 
     while (true) {
-        if (s_active && can_follow_due(PT_MSG, &follow)) {
+        // pt_frame_due is shared with the regen limit, so the two senders
+        // never both follow the same car frame.
+        if (s_active && pt_frame_due()) {
             can_frame_t f;
             if (can_frame_live(PT_BUS, PT_MSG, &f) != ESP_OK) {
                 stop_injection("live frame lost");
             } else {
                 dbc_pack(f.data, sig_map, MAP_SPORT);
+                regen_limit_apply(&f);  // bound the override by this exact frame
                 esp_err_t err = can_frame_send(PT_BUS, PT_MSG, &f);
                 if ((count++ % TX_LOG_EVERY) == 0) {
                     ESP_LOGI(TAG, "TX 0x334 %02X %02X %02X %02X %02X %02X %02X %02X (%s)",
@@ -235,7 +242,6 @@ static void inject_task(void *arg)
             }
         } else if (!s_active) {
             count = 0;
-            follow = (can_follow_t){ 0 };
         }
         vTaskDelay(pdMS_TO_TICKS(INJECT_MS));
     }
