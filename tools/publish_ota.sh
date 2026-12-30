@@ -26,16 +26,15 @@
 #   prod listen-only   0.3.3+listen-only
 #   dev                0.3.3-dev.<commit>
 #   dev listen-only    0.3.3-dev.<commit>+listen-only
-# A prod publish takes a prebuilt image, which must report <version> (bump
-# version.txt first). A dev publish builds its own image in build-dev/ from a
-# clean checkout, so the commit in the version is the one that was built.
+# Both images are built here, in build-<track>/ and build-listen-only/, from a
+# clean checkout, so a release is exactly the commit it was published from. A
+# prod publish also needs version.txt to say <version>.
 #
 # Requires: gcloud (Google Cloud SDK), shasum, idf.py (. ./esp-idf/export.sh).
 #
 # Usage:
-#   tools/publish_ota.sh prod <version> [path-to-bin]
-#   tools/publish_ota.sh dev <version>
-#   e.g. tools/publish_ota.sh prod 0.3.3 build/dashkit-firmware.bin
+#   tools/publish_ota.sh <prod|dev> <version>
+#   e.g. tools/publish_ota.sh dev 0.3.3
 #
 set -euo pipefail
 
@@ -47,7 +46,8 @@ BUCKET="dashkit-connect.firebasestorage.app"
 
 TRACK="${1:-}"
 VERSION="${2:-}"
-BIN="${3:-build/dashkit-firmware.bin}"
+BUILD_DIR="${ROOT}/build-${TRACK}"
+BIN="${BUILD_DIR}/dashkit-firmware.bin"
 
 case "$TRACK" in
   prod)
@@ -67,13 +67,13 @@ case "$TRACK" in
     MANIFEST_DIR="${ROOT}/ota/dev"
     ;;
   *)
-    echo "usage: $0 <prod|dev> <version> [path-to-bin]" >&2
+    echo "usage: $0 <prod|dev> <version>" >&2
     exit 1
     ;;
 esac
 
-if [[ -z "$VERSION" ]]; then
-  echo "usage: $0 <prod|dev> <version> [path-to-bin]" >&2
+if [[ -z "$VERSION" || $# -gt 2 ]]; then
+  echo "usage: $0 <prod|dev> <version>" >&2
   exit 1
 fi
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -86,17 +86,16 @@ if ! command -v idf.py >/dev/null; then
   exit 1
 fi
 
+if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]]; then
+  echo "uncommitted changes: a release is built from a commit, so commit first" >&2
+  exit 1
+fi
 BUILD_VERSION="$VERSION"
 if [[ "$TRACK" == "dev" ]]; then
-  if [[ -n "${3:-}" ]]; then
-    echo "a dev publish builds its own image; drop the path argument" >&2
-    exit 1
-  fi
-  if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]]; then
-    echo "uncommitted changes: a dev version names its commit, so commit first" >&2
-    exit 1
-  fi
   BUILD_VERSION="${VERSION}-dev.$(git -C "$ROOT" rev-parse --short=7 HEAD)"
+elif [[ "$(tr -d '[:space:]' < "${ROOT}/version.txt")" != "$VERSION" ]]; then
+  echo "version.txt does not say ${VERSION}: bump and commit it first" >&2
+  exit 1
 fi
 RO_VERSION="${BUILD_VERSION}+listen-only"
 # esp_app_desc_t.version is char[32]; a longer string is silently truncated.
@@ -118,20 +117,13 @@ require_version() {
   fi
 }
 
-if [[ "$TRACK" == "dev" ]]; then
-  BIN="${ROOT}/build-dev/dashkit-firmware.bin"
-  echo "Building ${BUILD_VERSION} in ${ROOT}/build-dev"
-  (cd "$ROOT" && idf.py -B "${ROOT}/build-dev" -D PROJECT_VER="$BUILD_VERSION" build)
-fi
 if [[ "$TRACK" != "prod" && "$PREFIX" != "$TRACK" ]]; then
   echo "track '${TRACK}' would publish outside ${TRACK}/; refusing" >&2
   exit 1
 fi
-if [[ ! -f "$BIN" ]]; then
-  echo "firmware binary not found: $BIN" >&2
-  echo "(build first with: idf.py build)" >&2
-  exit 1
-fi
+
+echo "Building ${BUILD_VERSION} in ${BUILD_DIR}"
+(cd "$ROOT" && idf.py -B "$BUILD_DIR" -D PROJECT_VER="$BUILD_VERSION" build)
 
 # Refuse a build with the Tesla BLE client compiled in. ALLOW_TESLA_BLE=1 overrides.
 require_no_tesla_ble() {
