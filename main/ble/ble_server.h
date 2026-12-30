@@ -3,6 +3,7 @@
 #include "esp_err.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 // Initialize NimBLE stack and GATT server
 esp_err_t ble_server_init(void);
@@ -10,18 +11,29 @@ esp_err_t ble_server_init(void);
 // Start advertising
 esp_err_t ble_server_start(void);
 
-// Send a batch of CAN frames as a BLE notification.
+// A device that gets the CAN stream.
+typedef struct {
+    uint16_t conn;     // connection handle
+    uint8_t  slot;     // its CAN filter slot (can_filter_wants)
+    bool     primary;  // gets each batch first
+} ble_receiver_t;
+
+// CAN stream receivers, primary first; none during OTA.
+size_t ble_server_receivers(ble_receiver_t *out, size_t max);
+
+// Send a batch of CAN frames to one device as a BLE notification (max 512 bytes).
 // Data must be in DashPilot wire format: [count][bus,addr_LE32,len,data...]...
-// Returns ESP_OK if notification was sent, ESP_ERR_INVALID_STATE if not connected.
-esp_err_t ble_server_notify(const uint8_t *data, size_t len);
+// ESP_ERR_NO_MEM: the device's pool is full or msys is low; ESP_ERR_INVALID_STATE: OTA running.
+esp_err_t ble_server_notify_to(const ble_receiver_t *r, const uint8_t *data, size_t len);
+
+// ATT_MTU - 3; 0 if the link is gone or the MTU is not exchanged yet.
+size_t ble_server_payload(uint16_t conn);
+
+// True if this connection may write the OTA service (encrypted, not read-only).
+bool ble_server_can_write(uint16_t conn);
 
 // Check if a client is connected and subscribed to notifications
 bool ble_server_is_connected(void);
-
-// Largest notification payload the active connection carries in one piece
-// (ATT_MTU - 3); 0 when there is no active connection or the MTU has not
-// been exchanged yet.
-size_t ble_server_notify_max(void);
 
 // Get the current BLE connection handle (BLE_HS_CONN_HANDLE_NONE if not connected)
 uint16_t ble_server_get_conn_handle(void);
