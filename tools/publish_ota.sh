@@ -19,11 +19,23 @@
 # manifest-readonly.json (same tokens). Local manifest copies land in
 # ota/ (prod) or ota/dev/ (dev).
 #
+# The version string compiled into each image (esp_app_desc, read by the app
+# over BLE) names the track and variant, and the manifest carries the same
+# string, so the app can tell what a device runs:
+#   prod               0.3.3
+#   prod listen-only   0.3.3+listen-only
+#   dev                0.3.3-dev.<commit>
+#   dev listen-only    0.3.3-dev.<commit>+listen-only
+# A prod publish takes a prebuilt image, which must report <version> (bump
+# version.txt first). A dev publish builds its own image in build-dev/ from a
+# clean checkout, so the commit in the version is the one that was built.
+#
 # Requires: gcloud (Google Cloud SDK), shasum, idf.py (. ./esp-idf/export.sh).
 #
 # Usage:
-#   tools/publish_ota.sh <prod|dev> <version> [path-to-bin]
-#   e.g. tools/publish_ota.sh dev 0.3.3 build/dashkit-firmware.bin
+#   tools/publish_ota.sh prod <version> [path-to-bin]
+#   tools/publish_ota.sh dev <version>
+#   e.g. tools/publish_ota.sh prod 0.3.3 build/dashkit-firmware.bin
 #
 set -euo pipefail
 
@@ -64,6 +76,53 @@ if [[ -z "$VERSION" ]]; then
   echo "usage: $0 <prod|dev> <version> [path-to-bin]" >&2
   exit 1
 fi
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "version must be MAJOR.MINOR.PATCH, got '${VERSION}'" >&2
+  exit 1
+fi
+
+if ! command -v idf.py >/dev/null; then
+  echo "idf.py not found: run '. ./esp-idf/export.sh' first" >&2
+  exit 1
+fi
+
+BUILD_VERSION="$VERSION"
+if [[ "$TRACK" == "dev" ]]; then
+  if [[ -n "${3:-}" ]]; then
+    echo "a dev publish builds its own image; drop the path argument" >&2
+    exit 1
+  fi
+  if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]]; then
+    echo "uncommitted changes: a dev version names its commit, so commit first" >&2
+    exit 1
+  fi
+  BUILD_VERSION="${VERSION}-dev.$(git -C "$ROOT" rev-parse --short=7 HEAD)"
+fi
+RO_VERSION="${BUILD_VERSION}+listen-only"
+# esp_app_desc_t.version is char[32]; a longer string is silently truncated.
+if (( ${#RO_VERSION} > 31 )); then
+  echo "version '${RO_VERSION}' does not fit the 31 characters an image can hold" >&2
+  exit 1
+fi
+
+# The version string compiled into an app image (esp_app_desc_t.version).
+image_version() {
+  dd if="$1" bs=1 skip=48 count=32 2>/dev/null | tr -d '\0'
+}
+require_version() {
+  local actual
+  actual="$(image_version "$1")"
+  if [[ "$actual" != "$2" ]]; then
+    echo "$1 reports version '${actual}', expected '$2'" >&2
+    exit 1
+  fi
+}
+
+if [[ "$TRACK" == "dev" ]]; then
+  BIN="${ROOT}/build-dev/dashkit-firmware.bin"
+  echo "Building ${BUILD_VERSION} in ${ROOT}/build-dev"
+  (cd "$ROOT" && idf.py -B "${ROOT}/build-dev" -D PROJECT_VER="$BUILD_VERSION" build)
+fi
 if [[ "$TRACK" != "prod" && "$PREFIX" != "$TRACK" ]]; then
   echo "track '${TRACK}' would publish outside ${TRACK}/; refusing" >&2
   exit 1
@@ -89,25 +148,24 @@ require_no_tesla_ble() {
   fi
 }
 require_no_tesla_ble "$BIN"
+require_version "$BIN" "$BUILD_VERSION"
 RO_DIR="${ROOT}/build-listen-only"
 RO_BIN="${RO_DIR}/dashkit-firmware.bin"
 
-if ! command -v idf.py >/dev/null; then
-  echo "idf.py not found: run '. ./esp-idf/export.sh' first" >&2
-  exit 1
-fi
 echo "Building listen-only variant in ${RO_DIR}"
 (cd "$ROOT" && idf.py -B "$RO_DIR" -D SDKCONFIG="${RO_DIR}/sdkconfig" \
-    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" build)
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.listen-only" \
+    -D PROJECT_VER="$RO_VERSION" build)
 if ! grep -q '^CONFIG_DASHKIT_LISTEN_ONLY=y$' "${RO_DIR}/sdkconfig"; then
   echo "listen-only build is not listen-only (check ${RO_DIR}/sdkconfig)" >&2
   exit 1
 fi
 require_no_tesla_ble "$RO_BIN"
+require_version "$RO_BIN" "$RO_VERSION"
 
-# publish <bin> <bin-name> <manifest-name> <notes>
+# publish <bin> <bin-name> <manifest-name> <version> <notes>
 publish() {
-  local bin="$1" name="$2" manifest_name="$3" notes="$4"
+  local bin="$1" name="$2" manifest_name="$3" version="$4" notes="$5"
   local manifest="${MANIFEST_DIR}/${manifest_name}" sha url
   sha=$(shasum -a 256 "$bin" | awk '{print $1}')
   url="https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${PREFIX}%2F${name}?alt=media&token=${BIN_TOKEN}"
@@ -120,7 +178,7 @@ publish() {
   mkdir -p "$MANIFEST_DIR"
   cat > "$manifest" <<EOF
 {
-  "version": "${VERSION}",
+  "version": "${version}",
   "url": "${url}",
   "sha256": "${sha}",
   "notes": "${notes}"
@@ -132,11 +190,12 @@ EOF
       --content-type=application/json \
       --custom-metadata="firebaseStorageDownloadTokens=${MANIFEST_TOKEN}"
 
-  echo "Published ${VERSION} to ${TRACK}: gs://${BUCKET}/${PREFIX}/${name} (sha256=${sha})."
+  echo "Published ${version} to ${TRACK}: gs://${BUCKET}/${PREFIX}/${name} (sha256=${sha})."
   echo "Manifest URL: https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${PREFIX}%2F${manifest_name}?alt=media&token=${MANIFEST_TOKEN}"
   echo
 }
 
-publish "$BIN" "dashkit-${VERSION}.bin" manifest.json "OTA update ${VERSION}."
-publish "$RO_BIN" "dashkit-${VERSION}-readonly.bin" manifest-readonly.json \
-    "OTA update ${VERSION} (read-only)."
+publish "$BIN" "dashkit-${BUILD_VERSION}.bin" manifest.json "$BUILD_VERSION" \
+    "OTA update ${BUILD_VERSION}."
+publish "$RO_BIN" "dashkit-${BUILD_VERSION}-readonly.bin" manifest-readonly.json "$RO_VERSION" \
+    "OTA update ${BUILD_VERSION} (read-only)."
