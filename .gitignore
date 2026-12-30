@@ -8,3 +8,4 @@ dependencies.lock
 .idea/
 .cache
 CLAUDE.md
+ota/dev/
