@@ -76,8 +76,7 @@ typedef struct {
     int64_t sent_us;  // when this sender last sent, 0 = not yet
 } can_follow_t;
 
-// True right after each new car frame, or once per period while the car is
-// silent. Call it every few ms.
+// True just after each new car frame (never on a guess while the car sends), or once per period while it is silent.
 bool can_follow_due(const char *msg, can_follow_t *st);
 
 // One-shot send: zeroed frame, pack one signal (auto-writing its mux selector),

@@ -233,12 +233,25 @@ int main(void)
 
         st = (can_follow_t){0};
         set_live(0x333, 4, d);
-        g_fake_time_us += 450 * 1000;
+        g_fake_time_us += 200 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "first call 200 ms after the car's frame: wait, no guess");
+        g_fake_time_us += 250 * 1000;
         CHECK(!can_follow_due("UI_chargeRequest", &st), "first call while the car's next frame is due: wait");
         g_fake_time_us += 50 * 1000;
         set_live(0x333, 4, d);
         g_fake_time_us += 2 * 1000;
         CHECK(can_follow_due("UI_chargeRequest", &st), "then right after it: due");
+        // 2026-12-14 08:43:35: an off-beat car frame 300 ms after the last, then its regular one 200 ms later.
+        g_fake_time_us += 300 * 1000;
+        set_live(0x333, 4, d);
+        g_fake_time_us += 2 * 1000;
+        CHECK(can_follow_due("UI_chargeRequest", &st), "off-beat car frame: send right after it");
+        g_fake_time_us += 197 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "no send on our own guess before its regular frame");
+        g_fake_time_us += 1 * 1000;
+        set_live(0x333, 4, d);
+        g_fake_time_us += 25 * 1000;
+        CHECK(!can_follow_due("UI_chargeRequest", &st), "a car frame seen 25 ms late: skip, wait for the next");
         can_follow_t none = {0};
         CHECK(can_follow_due("EPBR_internalStatus", &none), "never seen: due at once");
     }

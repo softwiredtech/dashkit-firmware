@@ -106,6 +106,9 @@ bool can_msg_clear(const char *msg)
     return clear_at(esp_timer_get_time(), at, period_us);
 }
 
+// A car frame older than this was not just sent; callers poll every 2-10 ms.
+#define FOLLOW_WINDOW_US 20000
+
 bool can_follow_due(const char *msg, can_follow_t *st)
 {
     uint32_t period_us;
@@ -115,13 +118,12 @@ bool can_follow_due(const char *msg, can_follow_t *st)
     }
     bool car = at && now - at < 2 * (int64_t)period_us;
     bool due;
-    if (car && at != st->car_us) {
-        st->car_us = at;   // a new car frame: send after it
-        due = clear_at(now, at, period_us);
-    } else if (!st->sent_us) {
-        due = clear_at(now, at, period_us);   // first send: go now if the car's frame isn't due
+    if (car) {
+        // Only just after a new car frame: it also sends off its beat, so a guess at its next slot can collide.
+        due = at != st->car_us && now - at < FOLLOW_WINDOW_US;
+        st->car_us = at;
     } else {
-        due = !car && now - st->sent_us >= (int64_t)period_us;
+        due = !st->sent_us || now - st->sent_us >= (int64_t)period_us;   // car silent: our own clock
     }
     if (due) {
         st->sent_us = now;

@@ -44,6 +44,8 @@ typedef struct {
     uint8_t txlog[64][16];
     int tx_count;
     bool hold_tx;            // TXREQ does not drain the TX FIFO (bus busy)
+    bool abort_tx;           // TXREQ uses up the attempts: frame stays, TXATIF and TXABT set
+    bool tx_aborted;
 
     // Fault injection.
     int base_shift;          // RAM layout differs from what the driver expects
@@ -85,6 +87,7 @@ static uint32_t fifo_sta(chip_t *c, int n, bool consume)
     uint32_t sta = 0;
     if (fifo_is_tx(c, n)) {
         if (c->count[n] < depth) sta |= 1u << 0;          // not full
+        if (c->tx_aborted) sta |= (1u << 4) | (1u << 7);  // TXATIF, TXABT
         sta |= (uint32_t)c->tail[n] << 8;
     } else {
         if (c->count[n] > 0) sta |= 1u << 0;              // not empty
@@ -144,7 +147,11 @@ static void chip_write32(chip_t *c, int addr, uint32_t v)
             uint32_t keep = v & ~((1u << 8) | (1u << 9) | (1u << 10));
             for (int i = 0; i < 4; i++) c->reg[addr + i] = (uint8_t)(keep >> (i * 8));
             int depth = fifo_depth(c, n);
-            if (v & (1u << 10)) { c->head[n] = c->tail[n] = c->count[n] = 0; c->ovf[n] = false; }
+            if (v & (1u << 10)) {
+                c->head[n] = c->tail[n] = c->count[n] = 0;
+                c->ovf[n] = false;
+                if (fifo_is_tx(c, n)) c->tx_aborted = false;
+            }
             if (v & (1u << 8)) {
                 if (fifo_is_tx(c, n)) {
                     c->head[n] = (c->head[n] + 1) % depth;
@@ -156,7 +163,9 @@ static void chip_write32(chip_t *c, int addr, uint32_t v)
                     c->uinc_on_empty++;
                 }
             }
-            if ((v & (1u << 9)) && fifo_is_tx(c, n) && !c->hold_tx) {
+            if ((v & (1u << 9)) && fifo_is_tx(c, n) && c->abort_tx) {
+                c->tx_aborted = c->count[n] > 0;
+            } else if ((v & (1u << 9)) && fifo_is_tx(c, n) && !c->hold_tx) {
                 while (c->count[n] > 0) {
                     if (c->tx_count < 64)
                         memcpy(c->txlog[c->tx_count++], &c->ram[fifo_base(c, n) + c->tail[n] * 16], 16);
@@ -623,6 +632,24 @@ static void transmit_reports_a_full_fifo(void)
     CHECK(r.delivered == 1);
 }
 
+// A frame that used up its 3 retries stays in the FIFO; the next send drops it instead of sending it late.
+static void transmit_drops_an_aborted_frame(void)
+{
+    static rig_t r;
+    rig_init(&r);
+    CHECK(((reg32(&r.chip, REG_FIFOCON(MCPFD_FIFO_TX)) >> 21) & 3) == 1);   // TXAT: 3 retries
+    r.chip.abort_tx = true;
+    can_frame_t stale = { .id = 0x334, .dlc = 8, .data = { 0xBF } };
+    CHECK(mcpfd_stream_send(&r.s, &stale) == ESP_OK);
+    CHECK(r.chip.tx_count == 0 && r.chip.count[MCPFD_FIFO_TX] == 1 && r.chip.tx_aborted);
+    r.chip.abort_tx = false;
+    can_frame_t next = { .id = 0x229, .dlc = 3, .data = { 0x30 } };
+    CHECK(mcpfd_stream_send(&r.s, &next) == ESP_OK);
+    CHECK(r.s.stats.tx_aborted == 1 && !r.chip.tx_aborted);
+    CHECK(r.chip.tx_count == 1 && r.chip.txlog[0][0] == 0x29 && r.chip.txlog[0][1] == 0x02);   // only the new frame
+    CHECK(mcpfd_stream_send(&r.s, &next) == ESP_OK && r.s.stats.tx_aborted == 1 && r.chip.tx_count == 2);
+}
+
 static void idle_step_is_one_transfer(void)
 {
     static rig_t r;
@@ -714,6 +741,7 @@ int main(void)
     spi_error_on_a_release_duplicates_nothing();
     transmit_encodes_frames();
     transmit_reports_a_full_fifo();
+    transmit_drops_an_aborted_frame();
     idle_step_is_one_transfer();
 
     if (failures) {
