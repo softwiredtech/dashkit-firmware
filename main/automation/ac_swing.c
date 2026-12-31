@@ -26,7 +26,7 @@ static const char *TAG = "ac_swing";
 #define X_MAX_RAW     200
 #define SWEEP_MS      8000   // full intensity, one direction
 #define INJECT_MS     2      // ours goes out within 2 ms of the car's frame
-#define BASE_STALE_US (5 * 1000 * 1000)
+#define BASE_STALE_US (1000 * 1000)   // two 500 ms periods
 #define MAX_ON_US     (30LL * 60 * 1000 * 1000)
 
 #define PRESENCE_MSG  "UI_vehicleControl2"
@@ -36,6 +36,7 @@ static const char *TAG = "ac_swing";
 #define HVAC_POWER    "UI_hvacReqUserPowerState"
 #define HVAC_ID       0x2F3
 #define HVAC_POWER_ON 1
+#define UI_FRESH_MS   1500
 
 #define NVS_NAMESPACE     "ac_swing"
 #define NVS_KEY_SIDE      "side"
@@ -142,7 +143,7 @@ static void turn_off(const char *why)
 static bool signal_is(const char *msg, const char *sig, int expected)
 {
     double v;
-    return can_get(VENT_BUS, msg, sig, &v, false) == ESP_OK && (int)v == expected;
+    return can_get_fresh(VENT_BUS, msg, sig, UI_FRESH_MS, &v, false) == ESP_OK && (int)v == expected;
 }
 
 static bool base_fresh(void)
