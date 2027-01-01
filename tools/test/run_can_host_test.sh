@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Host tests for the CAN path (plain gcc, no ESP-IDF):
+# Host tests for the CAN and BLE paths (plain gcc, no ESP-IDF):
 #   test_dbc         the DBC signal engine
 #   test_can_stream  the MCP251xFD receive/transmit core against a model of the chip
 #   test_can_filter  the app CAN filter against the generated manifest tables
+#   test_ble_conn_params  the BLE connection interval re-ask rule
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,3 +43,10 @@ cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-variable "${SAN[@]}" "${INC[@]}"
    "${REPO_ROOT}/main/can/dbc/dbc_generated.c" \
    -o "${OUT}/test_can_filter"
 "${OUT}/test_can_filter"
+
+echo "==> BLE connection interval"
+cc -std=gnu11 -Wall -Wextra -Werror "${SAN[@]}" -I "${REPO_ROOT}/main/ble" \
+   "${SCRIPT_DIR}/test_ble_conn_params.c" \
+   "${REPO_ROOT}/main/ble/ble_conn_params.c" \
+   -o "${OUT}/test_ble_conn_params"
+"${OUT}/test_ble_conn_params"
