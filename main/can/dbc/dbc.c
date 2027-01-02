@@ -257,6 +257,21 @@ static void frame_finalize(dbc_msg_t mi, can_frame_t *f)
             }
         }
         f->data[cidx] = sum;
+    } else if (m->checksum_algo == DBC_CKSUM_SCCM_RIGHT && m->checksum_sig >= 0) {
+        // 0x229: idle[counter] ^ gear, and ^ 0xE9 while park is pressed. Not the byte-sum.
+        static const uint8_t idle[16] = {
+            0x46, 0x44, 0x52, 0x6D, 0x43, 0x41, 0xDD, 0xF9,
+            0x4C, 0xA5, 0xF6, 0x8C, 0x49, 0x2F, 0x31, 0x3B,
+        };
+        static const uint8_t gear_xor[8] = { 0x00, 0xE0, 0xEF, 0x0F, 0xF1, 0x00, 0x00, 0x00 };
+        unsigned counter = f->data[1] & 0x0Fu;
+        unsigned gear = (f->data[1] >> 4) & 0x07u;
+        unsigned park = f->data[2] & 0x03u;
+        uint8_t crc = idle[counter] ^ gear_xor[gear];
+        if (park) {
+            crc ^= 0xE9;
+        }
+        f->data[0] = crc;
     }
 }
 

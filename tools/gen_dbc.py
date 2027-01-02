@@ -15,6 +15,8 @@ Layout assumptions (asserted, fail loud on violation):
     signal would need different handling and indicates a bad include -> error.
   * Checksum signal (strict): name == <Msg>Checksum, 8 bits, little-endian.
     *CRC/*Crc and the 1-bit ESP_a* checks are intentionally NOT matched.
+    SCCM_rightStalk is the one exception: its checksum is a lookup (DBC_CKSUM_SCCM_RIGHT),
+    not the Tesla byte-sum. Every other *Checksum stays byte-sum.
   * Counter signal: name == <Msg>Counter (any width; DI_*Counter is 3-bit).
 """
 
@@ -158,7 +160,8 @@ def generate(dbc_path, manifest_path, out_c, out_h):
                 if checksum_idx != -1:
                     warnings.append("multiple checksum candidates in %s" % msg.name)
                 checksum_idx = gidx
-                checksum_algo = "DBC_CKSUM_TESLA_BYTESUM"
+                checksum_algo = ("DBC_CKSUM_SCCM_RIGHT" if msg.name == "SCCM_rightStalk"
+                                 else "DBC_CKSUM_TESLA_BYTESUM")
             elif sig.name.endswith("Checksum") or sig.name.endswith("CRC") \
                     or sig.name.endswith("Crc"):
                 # Ambiguous near-miss: a *Checksum that is not 8-bit/LE, or a CRC.
@@ -208,6 +211,7 @@ def generate(dbc_path, manifest_path, out_c, out_h):
     h.append("typedef enum {")
     h.append("    DBC_CKSUM_NONE = 0,")
     h.append("    DBC_CKSUM_TESLA_BYTESUM = 1,")
+    h.append("    DBC_CKSUM_SCCM_RIGHT = 2, // 0x229 lookup, not the byte-sum")
     h.append("} dbc_checksum_algo_t;")
     h.append("")
     h.append("typedef struct {")
